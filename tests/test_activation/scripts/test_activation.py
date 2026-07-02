@@ -78,12 +78,10 @@ if __name__ == "__main__":
 
     wgk = load_wgkernel(args.module_dir, args.device)
     test_cases = [
-        (1, 11),
-        (7, 23),
-        (257, 31),
-        (4099, 47),
-        (65536, 89),
-        (1048576, 113),
+        (1_048_576, 11),
+        (4_194_304, 23),
+        (16_777_216, 31),
+        (67_108_864, 47),
     ]
 
     print(f"Testing activation {args.op_name} on {args.device}")

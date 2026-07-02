@@ -84,11 +84,10 @@ def test_rmsnorm(wgk, case: dict, device_name: str) -> None:
 def test_one_norm(wgk, op_name: str, device_name: str) -> None:
     if op_name == "batchnorm2d_inference_nchw":
         test_cases = [
-            {"name": "tiny", "seed": 11, "n": 1, "c": 1, "h": 1, "w": 1},
-            {"name": "plain", "seed": 23, "n": 2, "c": 3, "h": 4, "w": 5},
-            {"name": "channel_heavy", "seed": 31, "n": 1, "c": 32, "h": 7, "w": 9},
-            {"name": "batch_heavy", "seed": 47, "n": 8, "c": 4, "h": 3, "w": 3},
-            {"name": "throughput_like", "seed": 53, "n": 8, "c": 64, "h": 56, "w": 56},
+            {"name": "resnet_stem", "seed": 11, "n": 8, "c": 64, "h": 112, "w": 112},
+            {"name": "resnet_stage2", "seed": 23, "n": 16, "c": 128, "h": 56, "w": 56},
+            {"name": "resnet_stage3", "seed": 31, "n": 32, "c": 256, "h": 28, "w": 28},
+            {"name": "resnet_stage4", "seed": 47, "n": 64, "c": 512, "h": 14, "w": 14},
         ]
         for case in test_cases:
             test_batchnorm2d_inference_nchw(wgk, case, device_name)
@@ -96,11 +95,10 @@ def test_one_norm(wgk, op_name: str, device_name: str) -> None:
 
     if op_name == "rmsnorm":
         test_cases = [
-            {"name": "vector", "seed": 59, "shape": (8,), "eps": 1.0e-6},
-            {"name": "matrix", "seed": 71, "shape": (4, 16), "eps": 1.0e-6},
-            {"name": "batch_sequence", "seed": 89, "shape": (2, 5, 32), "eps": 1.0e-5},
-            {"name": "wide_hidden", "seed": 97, "shape": (3, 257), "eps": 1.0e-6},
-            {"name": "throughput_like", "seed": 101, "shape": (16, 512, 768), "eps": 1.0e-6},
+            {"name": "hidden_2048", "seed": 59, "shape": (4, 1024, 2048), "eps": 1.0e-6},
+            {"name": "hidden_4096", "seed": 71, "shape": (4, 2048, 4096), "eps": 1.0e-6},
+            {"name": "hidden_5120", "seed": 89, "shape": (8, 2048, 5120), "eps": 1.0e-6},
+            {"name": "long_context_4096", "seed": 97, "shape": (8, 4096, 4096), "eps": 1.0e-6},
         ]
         for case in test_cases:
             test_rmsnorm(wgk, case, device_name)

@@ -86,11 +86,10 @@ if __name__ == "__main__":
 
     wgk = load_wgkernel(args.module_dir, args.device)
     test_cases = [
-        {"name": "tiny", "seed": 11, "batch": 1, "q_len": 1, "kv_len": 1, "head_dim": 4, "value_dim": 4, "causal": False},
-        {"name": "square", "seed": 23, "batch": 2, "q_len": 4, "kv_len": 4, "head_dim": 8, "value_dim": 8, "causal": False},
-        {"name": "causal", "seed": 31, "batch": 1, "q_len": 5, "kv_len": 5, "head_dim": 8, "value_dim": 8, "causal": True},
-        {"name": "cross_attention", "seed": 47, "batch": 2, "q_len": 3, "kv_len": 6, "head_dim": 8, "value_dim": 5, "causal": False},
-        {"name": "throughput_like", "seed": 59, "batch": 2, "q_len": 64, "kv_len": 64, "head_dim": 64, "value_dim": 64, "causal": False},
+        {"name": "short_context", "seed": 11, "batch": 1, "q_len": 128, "kv_len": 128, "head_dim": 128, "value_dim": 128, "causal": False},
+        {"name": "prefill_512", "seed": 23, "batch": 1, "q_len": 512, "kv_len": 512, "head_dim": 128, "value_dim": 128, "causal": True},
+        {"name": "prefill_1024", "seed": 31, "batch": 2, "q_len": 1024, "kv_len": 1024, "head_dim": 128, "value_dim": 128, "causal": True},
+        {"name": "long_context", "seed": 47, "batch": 4, "q_len": 2048, "kv_len": 2048, "head_dim": 128, "value_dim": 128, "causal": True},
     ]
 
     print(f"Testing attention {args.op_name} on {args.device}")

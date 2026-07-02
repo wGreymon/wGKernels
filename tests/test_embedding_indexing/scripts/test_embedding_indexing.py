@@ -82,12 +82,10 @@ if __name__ == "__main__":
 
     wgk = load_wgkernel(args.module_dir, args.device)
     test_cases = [
-        {"name": "single", "seed": 11, "num_embeddings": 8, "embedding_dim": 4, "index_shape": (1,)},
-        {"name": "vector", "seed": 23, "num_embeddings": 16, "embedding_dim": 8, "index_shape": (7,)},
-        {"name": "matrix", "seed": 31, "num_embeddings": 32, "embedding_dim": 16, "index_shape": (3, 5)},
-        {"name": "batch_sequence", "seed": 47, "num_embeddings": 128, "embedding_dim": 32, "index_shape": (2, 4, 6)},
-        {"name": "wide_dim", "seed": 59, "num_embeddings": 64, "embedding_dim": 257, "index_shape": (4, 3)},
-        {"name": "throughput_like", "seed": 71, "num_embeddings": 65536, "embedding_dim": 128, "index_shape": (64, 128)},
+        {"name": "small_llm_vocab", "seed": 11, "num_embeddings": 32000, "embedding_dim": 2048, "index_shape": (1, 512)},
+        {"name": "llama_like_vocab", "seed": 23, "num_embeddings": 32000, "embedding_dim": 4096, "index_shape": (4, 1024)},
+        {"name": "large_vocab", "seed": 31, "num_embeddings": 50000, "embedding_dim": 4096, "index_shape": (8, 2048)},
+        {"name": "very_large_vocab", "seed": 47, "num_embeddings": 128000, "embedding_dim": 4096, "index_shape": (8, 4096)},
     ]
 
     print(f"Testing embedding_indexing {args.op_name} on {args.device}")

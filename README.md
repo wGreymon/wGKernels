@@ -128,19 +128,21 @@ README 只维护最适合横向比较的代表性结果。
 
 | category | op | shape/computing size | dtype | cpu | python/pytorch | cuda | cutlass | note |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| `activation` | `silu` | `numel=1,048,576` | `fp32` | 1.9531 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-|  | `sigmoid` | `numel=1,048,576` | `fp32` | 1.9619 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-|  | `exp` | `numel=1,048,576` | `fp32` | 1.6279 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-| `elementwise` | `add` | `shape=(1024,1024)` | `fp32` | 0.3674 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-| `embedding / indexing` | `embedding` | `weight=(65536,128), indices=(64,128)` | `fp32` | 0.5747 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-| `gemm / matmul` | `sgemm` | `M=N=K=256` | `fp32` | 8.0030 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-| `norm` | `batchnorm2d_inference_nchw` | `shape=(8,64,56,56)` | `fp32` | 7.2779 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-|  | `rmsnorm` | `shape=(16,512,768)` | `fp32` | 4.9455 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-| `pooling` | `maxpool2d_nchw` | `shape=(8,64,112,112), k=2,s=2` | `fp32` | 4.9341 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
-| `reduce` | `sum` | `numel=16,777,216` | `fp32` | TBD | TBD | 0.2764 ms | TBD | CUDA handwritten v2, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
-|  | `max` | `numel=16,777,216` | `fp32` | TBD | TBD | 0.2766 ms | TBD | CUDA handwritten v2, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
-|  | `argmax` | `numel=16,777,216` | `fp32` | TBD | TBD | 0.2934 ms | TBD | CUDA handwritten v1, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
-|  | `softmax` | `numel=4,194,304` | `fp32` | 16.0550 ms | TBD | TBD | TBD | CPU scalar baseline, correctness passed |
+| `activation` | `silu` | `numel=67,108,864` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+|  | `sigmoid` | `numel=67,108,864` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+|  | `exp` | `numel=67,108,864` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+| `elementwise` | `add` | `shape=(16384,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+| `embedding / indexing` | `embedding` | `weight=(128000,4096), indices=(8,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+| `gemm / matmul` | `sgemm` | `M=N=K=4096` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+| `attention` | `self_attention` | `batch=4, q=2048, kv=2048, d=128, vd=128` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+| `convolution` | `conv2d_nchw` | `n=8, cin=256, cout=256, h=w=56, k=3` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+| `norm` | `batchnorm2d_inference_nchw` | `shape=(64,512,14,14)` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+|  | `rmsnorm` | `shape=(8,4096,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+| `pooling` | `maxpool2d_nchw` | `shape=(32,256,112,112), k=2,s=2` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
+| `reduce` | `sum` | `numel=67,108,864` | `fp32` | TBD | TBD | 1.0816 ms | TBD | CUDA handwritten v2, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
+|  | `max` | `numel=67,108,864` | `fp32` | TBD | TBD | 1.0812 ms | TBD | CUDA handwritten v2, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
+|  | `argmax` | `numel=67,108,864` | `fp32` | TBD | TBD | 1.1303 ms | TBD | CUDA handwritten v1, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
+|  | `softmax` | `numel=67,108,864` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline implemented |
 
 维护规则：
 

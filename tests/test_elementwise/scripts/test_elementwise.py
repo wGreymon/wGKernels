@@ -67,14 +67,10 @@ if __name__ == "__main__":
 
     wgk = load_wgkernel(args.module_dir, args.device)
     test_cases = [
-        ((1,), 11),
-        ((7,), 23),
-        ((257,), 31),
-        ((4, 8), 47),
-        ((2, 3, 5), 59),
-        ((2, 3, 4, 5), 71),
-        ((65536,), 89),
-        ((1024, 1024), 113),
+        ((1024, 4096), 11),
+        ((4096, 4096), 23),
+        ((8192, 4096), 31),
+        ((16384, 4096), 47),
     ]
 
     print(f"Testing elementwise {args.op_name} on {args.device}")

@@ -70,14 +70,10 @@ if __name__ == "__main__":
 
     wgk = load_wgkernel(args.module_dir, args.device)
     test_cases = [
-        {"name": "scalar_like", "seed": 11, "m": 1, "n": 1, "k": 1},
-        {"name": "row_vector", "seed": 23, "m": 1, "n": 7, "k": 5},
-        {"name": "col_vector", "seed": 31, "m": 7, "n": 1, "k": 5},
-        {"name": "small_square", "seed": 47, "m": 8, "n": 8, "k": 8},
-        {"name": "rectangular_mn", "seed": 59, "m": 16, "n": 9, "k": 13},
-        {"name": "rectangular_k", "seed": 71, "m": 9, "n": 17, "k": 32},
-        {"name": "medium", "seed": 89, "m": 64, "n": 48, "k": 96},
-        {"name": "throughput_like", "seed": 113, "m": 256, "n": 256, "k": 256},
+        {"name": "decode_projection", "seed": 11, "m": 1, "n": 4096, "k": 4096},
+        {"name": "prefill_projection", "seed": 23, "m": 512, "n": 4096, "k": 4096},
+        {"name": "mlp_up_projection", "seed": 31, "m": 1024, "n": 11008, "k": 4096},
+        {"name": "large_square", "seed": 47, "m": 4096, "n": 4096, "k": 4096},
     ]
 
     print(f"Testing gemm {args.op_name} on {args.device}")

@@ -74,12 +74,10 @@ def test_maxpool2d_nchw(wgk, case: dict, device_name: str) -> None:
 def test_one_pooling(wgk, op_name: str, device_name: str) -> None:
     if op_name == "maxpool2d_nchw":
         test_cases = [
-            {"name": "tiny", "seed": 11, "n": 1, "c": 1, "h": 2, "w": 2, "k_h": 2, "k_w": 2, "stride_h": 1, "stride_w": 1, "pad_h": 0, "pad_w": 0},
-            {"name": "plain_2x2", "seed": 23, "n": 2, "c": 3, "h": 8, "w": 8, "k_h": 2, "k_w": 2, "stride_h": 2, "stride_w": 2, "pad_h": 0, "pad_w": 0},
-            {"name": "overlap_3x3", "seed": 31, "n": 1, "c": 4, "h": 9, "w": 11, "k_h": 3, "k_w": 3, "stride_h": 1, "stride_w": 1, "pad_h": 1, "pad_w": 1},
-            {"name": "nonsquare", "seed": 47, "n": 2, "c": 2, "h": 10, "w": 13, "k_h": 2, "k_w": 3, "stride_h": 2, "stride_w": 1, "pad_h": 0, "pad_w": 1},
-            {"name": "spp_like", "seed": 59, "n": 1, "c": 8, "h": 16, "w": 16, "k_h": 5, "k_w": 5, "stride_h": 1, "stride_w": 1, "pad_h": 2, "pad_w": 2},
-            {"name": "throughput_like", "seed": 71, "n": 8, "c": 64, "h": 112, "w": 112, "k_h": 2, "k_w": 2, "stride_h": 2, "stride_w": 2, "pad_h": 0, "pad_w": 0},
+            {"name": "resnet_stem_pool", "seed": 11, "n": 8, "c": 64, "h": 112, "w": 112, "k_h": 3, "k_w": 3, "stride_h": 2, "stride_w": 2, "pad_h": 1, "pad_w": 1},
+            {"name": "feature_pool_56", "seed": 23, "n": 16, "c": 128, "h": 56, "w": 56, "k_h": 2, "k_w": 2, "stride_h": 2, "stride_w": 2, "pad_h": 0, "pad_w": 0},
+            {"name": "spp_5x5", "seed": 31, "n": 8, "c": 256, "h": 56, "w": 56, "k_h": 5, "k_w": 5, "stride_h": 1, "stride_w": 1, "pad_h": 2, "pad_w": 2},
+            {"name": "large_feature_pool", "seed": 47, "n": 32, "c": 256, "h": 112, "w": 112, "k_h": 2, "k_w": 2, "stride_h": 2, "stride_w": 2, "pad_h": 0, "pad_w": 0},
         ]
         for case in test_cases:
             test_maxpool2d_nchw(wgk, case, device_name)

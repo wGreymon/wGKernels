@@ -13,11 +13,14 @@
 
 - `tiny/small`：边界行为和小输入，例如单元素、非 2 的幂、非方形 shape。
 - `medium`：常规工作负载，便于快速回归。
-- `large/throughput_like`：较大输入规模，用于让 CPU baseline、SIMD、CUDA、CUTLASS、MetaX
-  之间的加速比更直观。
+- `large/throughput_like`：大模型权重级别乃至更大的输入规模，用于让 CPU baseline、
+  SIMD、CUDA、CUTLASS、MetaX 之间的加速比更直观。
 
-大 shape 仍然属于正确性测试的一部分，但不要把默认测试设计成压力测试。完整多规模性能曲线
-和稳定 latency 测量应放到 `benchmarks/` 或对应算子的 `profiling/` 文档中。
+每个测试脚本里的每个 op 至少保留 4 组 shape/size。README 性能表不展开这些多规模
+case，只记录该 op 测试集合里最大的 `shape/computing size` 及其各后端 latency。
+
+大 shape 是默认正确性测试的一部分，因此部分 CPU baseline 脚本可能运行较久。完整多规模
+性能曲线和稳定 latency 测量应放到 `benchmarks/` 或对应算子的 `profiling/` 文档中。
 
 ## 组织方式
 
