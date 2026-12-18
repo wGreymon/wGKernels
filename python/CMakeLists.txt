@@ -69,6 +69,7 @@ if(WGKERNEL_ENABLE_CUDA)
         wgkernel_cuda_gemm
         wgkernel_cuda_gemv
         wgkernel_cuda_layout
+        wgkernel_cuda_moe
         wgkernel_cuda_norm
         wgkernel_cuda_convolution
         wgkernel_cuda_pooling

@@ -3,6 +3,7 @@
 
 #include "cuda/attention.hpp"
 #include "cuda/kv_cache.hpp"
+#include "cuda/moe.hpp"
 #include "cuda/rope.hpp"
 
 #include <cstdint>
@@ -307,6 +308,142 @@ py::object py_linear_attention(
     return output;
 }
 
+py::tuple py_moe_topk_router(
+    const py::object& logits_obj,
+    const std::int64_t top_k,
+    const bool renormalize) {
+    const py::object logits = require_tensor(logits_obj, "logits", true, "float32", 2);
+    const std::int64_t num_tokens = logits.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t num_experts = logits.attr("size")(1).cast<std::int64_t>();
+    if (num_experts <= 0 || top_k <= 0 || top_k > num_experts) {
+        throw std::invalid_argument("moe_topk_router: top_k must satisfy 1 <= top_k <= num_experts");
+    }
+
+    py::object topk_weights = make_empty_tensor({num_tokens, top_k}, logits.attr("device"), "float32");
+    py::object topk_ids = make_empty_tensor({num_tokens, top_k}, logits.attr("device"), "int64");
+    const cudaError_t status = wgkernel::cuda::moe_topk_router(
+        tensor_data_ptr<float>(logits),
+        tensor_data_ptr<float>(topk_weights),
+        tensor_data_ptr<std::int64_t>(topk_ids),
+        num_tokens,
+        num_experts,
+        top_k,
+        renormalize,
+        current_cuda_stream(logits));
+    check_cuda_status(status, "moe_topk_router");
+    return py::make_tuple(topk_weights, topk_ids);
+}
+
+py::tuple py_moe_token_permute(
+    const py::object& hidden_states_obj,
+    const py::object& topk_ids_obj,
+    const std::int64_t num_experts) {
+    const py::object hidden_states = require_tensor(hidden_states_obj, "hidden_states", true, "float32", 2);
+    const py::object topk_ids = require_tensor(topk_ids_obj, "topk_ids", true, "int64", 2);
+    require_same_device(hidden_states, topk_ids, "moe_token_permute");
+
+    const std::int64_t num_tokens = hidden_states.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t hidden_dim = hidden_states.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t top_k = topk_ids.attr("size")(1).cast<std::int64_t>();
+    if (topk_ids.attr("size")(0).cast<std::int64_t>() != num_tokens) {
+        throw std::invalid_argument("moe_token_permute: topk_ids batch dimension must match hidden_states");
+    }
+    if (hidden_dim <= 0 || top_k <= 0 || num_experts <= 0 || num_experts > 2048) {
+        throw std::invalid_argument("moe_token_permute: invalid hidden_dim, top_k, or num_experts (must be <= 2048)");
+    }
+
+    const std::int64_t total_routed = num_tokens * top_k;
+    py::object permuted_hidden = make_empty_tensor({total_routed, hidden_dim}, hidden_states.attr("device"), "float32");
+    py::object sorted_token_indices = make_empty_tensor({total_routed}, hidden_states.attr("device"), "int64");
+    py::object expert_offsets = make_empty_tensor({num_experts + 1}, hidden_states.attr("device"), "int64");
+
+    const cudaError_t status = wgkernel::cuda::moe_token_permute(
+        tensor_data_ptr<float>(hidden_states),
+        tensor_data_ptr<std::int64_t>(topk_ids),
+        tensor_data_ptr<float>(permuted_hidden),
+        tensor_data_ptr<std::int64_t>(sorted_token_indices),
+        tensor_data_ptr<std::int64_t>(expert_offsets),
+        num_tokens,
+        hidden_dim,
+        top_k,
+        num_experts,
+        current_cuda_stream(hidden_states));
+    check_cuda_status(status, "moe_token_permute");
+    return py::make_tuple(permuted_hidden, sorted_token_indices, expert_offsets);
+}
+
+py::object py_moe_token_unpermute(
+    const py::object& permuted_outputs_obj,
+    const py::object& sorted_token_indices_obj,
+    const py::object& topk_weights_obj) {
+    const py::object permuted_outputs = require_tensor(permuted_outputs_obj, "permuted_outputs", true, "float32", 2);
+    const py::object sorted_token_indices = require_tensor(sorted_token_indices_obj, "sorted_token_indices", true, "int64", 1);
+    const py::object topk_weights = require_tensor(topk_weights_obj, "topk_weights", true, "float32", 2);
+    require_same_device(permuted_outputs, sorted_token_indices, "moe_token_unpermute");
+    require_same_device(permuted_outputs, topk_weights, "moe_token_unpermute");
+
+    const std::int64_t total_routed = permuted_outputs.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t out_dim = permuted_outputs.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t num_tokens = topk_weights.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t top_k = topk_weights.attr("size")(1).cast<std::int64_t>();
+
+    if (out_dim <= 0 || top_k <= 0 || sorted_token_indices.attr("size")(0).cast<std::int64_t>() != total_routed ||
+        num_tokens * top_k != total_routed) {
+        throw std::invalid_argument("moe_token_unpermute: tensor shape mismatch");
+    }
+
+    py::object output = make_empty_tensor({num_tokens, out_dim}, permuted_outputs.attr("device"), "float32");
+    const cudaError_t status = wgkernel::cuda::moe_token_unpermute(
+        tensor_data_ptr<float>(permuted_outputs),
+        tensor_data_ptr<std::int64_t>(sorted_token_indices),
+        tensor_data_ptr<float>(topk_weights),
+        tensor_data_ptr<float>(output),
+        num_tokens,
+        out_dim,
+        top_k,
+        current_cuda_stream(permuted_outputs));
+    check_cuda_status(status, "moe_token_unpermute");
+    return output;
+}
+
+py::object py_grouped_sgemm(
+    const py::object& inputs_obj,
+    const py::object& weights_obj,
+    const py::object& expert_offsets_obj) {
+    const py::object inputs = require_tensor(inputs_obj, "inputs", true, "float32", 2);
+    const py::object weights = require_tensor(weights_obj, "weights", true, "float32", 3);
+    const py::object expert_offsets = require_tensor(expert_offsets_obj, "expert_offsets", true, "int64", 1);
+    require_same_device(inputs, weights, "grouped_sgemm");
+    require_same_device(inputs, expert_offsets, "grouped_sgemm");
+
+    const std::int64_t total_tokens = inputs.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t k_dim = inputs.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t num_experts = weights.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t weight_k = weights.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t n_dim = weights.attr("size")(2).cast<std::int64_t>();
+
+    if (k_dim <= 0 || num_experts <= 0 || n_dim <= 0 || weight_k != k_dim) {
+        throw std::invalid_argument("grouped_sgemm: weights must have shape [num_experts, K, N] matching inputs [T, K]");
+    }
+    if (expert_offsets.attr("size")(0).cast<std::int64_t>() != num_experts + 1) {
+        throw std::invalid_argument("grouped_sgemm: expert_offsets length must equal num_experts + 1");
+    }
+
+    py::object outputs = make_empty_tensor({total_tokens, n_dim}, inputs.attr("device"), "float32");
+    const cudaError_t status = wgkernel::cuda::grouped_sgemm(
+        tensor_data_ptr<float>(inputs),
+        tensor_data_ptr<float>(weights),
+        tensor_data_ptr<std::int64_t>(expert_offsets),
+        tensor_data_ptr<float>(outputs),
+        total_tokens,
+        num_experts,
+        k_dim,
+        n_dim,
+        current_cuda_stream(inputs));
+    check_cuda_status(status, "grouped_sgemm");
+    return outputs;
+}
+
 }  // namespace
 
 void register_llm_ops(py::module_& m, std::vector<std::string>& ops) {
@@ -349,7 +486,36 @@ void register_llm_ops(py::module_& m, std::vector<std::string>& ops) {
         "Write key/value tokens into paged KV cache blocks in-place");
     ops.insert(
         ops.end(),
-        {"self_attention", "paged_attention_decode", "linear_attention", "rope_1d", "rope_2d", "reshape_and_cache"});
+        {"self_attention", "paged_attention_decode", "linear_attention", "rope_1d", "rope_2d", "reshape_and_cache",
+         "moe_topk_router", "moe_token_permute", "moe_token_unpermute", "grouped_sgemm"});
+    m.def(
+        "moe_topk_router",
+        &py_moe_topk_router,
+        "logits"_a,
+        "top_k"_a,
+        "renormalize"_a = true,
+        "MoE Softmax + Top-K gating router returning (topk_weights, topk_ids)");
+    m.def(
+        "moe_token_permute",
+        &py_moe_token_permute,
+        "hidden_states"_a,
+        "topk_ids"_a,
+        "num_experts"_a,
+        "Group and permute tokens by expert assignment");
+    m.def(
+        "moe_token_unpermute",
+        &py_moe_token_unpermute,
+        "permuted_outputs"_a,
+        "sorted_token_indices"_a,
+        "topk_weights"_a,
+        "Weighted unpermute of expert outputs back to original token order");
+    m.def(
+        "grouped_sgemm",
+        &py_grouped_sgemm,
+        "inputs"_a,
+        "weights"_a,
+        "expert_offsets"_a,
+        "Grouped FP32 GEMM across expert token ranges");
 }
 
 }  // namespace wgkernel::py_bindings
