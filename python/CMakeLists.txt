@@ -63,6 +63,7 @@ if(WGKERNEL_ENABLE_CUDA)
         wgkernel_cuda_activation
         wgkernel_cuda_elementwise
         wgkernel_cuda_embedding_indexing
+        wgkernel_cuda_gemm
         wgkernel_cuda_layout
         wgkernel_cuda_norm
         wgkernel_cuda_convolution

@@ -1,4 +1,6 @@
 add_library(wgkernel_cpu_gemm STATIC
+    batched_sgemm.cc
+    hgemm.cc
     sgemm.cc
 )
 
