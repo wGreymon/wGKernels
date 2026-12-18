@@ -1,13 +1,13 @@
 # CUDA 算子开发计划
 
-`cuda/` 目录用于存放各类 CUDA 高性能算子的实现、测试、benchmark 和 profiling 记录。
+`cuda/` 目录用于存放各类 CUDA 高性能算子的实现、公共运行时工具（`cuda/common/`）、benchmark 和 profiling 记录。
 
 当前阶段目标：
 
 - 先覆盖常见深度学习和 YOLOX 推理算子。
-- 每个算子先实现 naive baseline，保证语义清楚、可测试。
-- 后续逐个进行正确性对齐、benchmark 和性能优化。
-- 优先对齐 NVIDIA CUDA 平台，后续再扩展到其它平台。
+- 每个算子先实现清晰、安全的 naive/baseline 版本，并通过 `wgkernel_cuda` 零拷贝 `torch.Tensor` 接口对齐 PyTorch。
+- 后续逐个补充 C++ benchmark driver、NCU profiling 与 SM89 性能优化。
+- 优先对齐 NVIDIA CUDA 平台，后续再扩展到 `cutlass/` 等其它后端。
 
 ## 状态说明
 
@@ -15,78 +15,79 @@
 | --- | --- |
 | `Not Started` | 尚未开始 |
 | `Planned` | 已规划目录或文档，但还没有实现 |
-| `Naive Implemented` | 已有 naive CUDA 实现，尚未充分测试或优化 |
-| `Correctness Ready` | 已有正确性测试并对齐参考实现 |
-| `Benchmark Ready` | 已有 benchmark 和性能对标 |
-| `Optimizing` | 正在进行性能优化 |
+| `Correctness Ready` | 已有 CUDA 实现并通过 Python 对拍测试（含边界与大 shape） |
+| `Benchmark Ready` | 已有 C++/CUDA benchmark 与性能对标 |
+| `Optimizing` | 正在进行性能优化与 NCU 分析 |
 | `Done` | 当前阶段完成 |
 
 ## 总览
 
 | 类别 | 目录 | 当前状态 | 正确性参考 | 性能对标 | 下一步 |
 | --- | --- | --- | --- | --- | --- |
-| `reduce` | `cuda/reduce/` | `Benchmark Ready` | PyTorch | PyTorch | 补 row-wise reduce、softmax、logsumexp |
-| `activation` | `cuda/activation/` | `Naive Implemented` | PyTorch | PyTorch | 补 correctness test 和 benchmark |
-| `elementwise` | `cuda/elementwise/` | `Naive Implemented` | PyTorch | PyTorch | 补 correctness test 和 benchmark |
-| `convolution` | `cuda/convolution/` | `Naive Implemented` | PyTorch `conv2d` | cuDNN | 优先补 Conv2d correctness test |
-| `norm` | `cuda/norm/` | `Naive Implemented` | PyTorch | PyTorch | 补 BatchNorm2d inference correctness test |
-| `pooling` | `cuda/pooling/` | `Naive Implemented` | PyTorch | PyTorch / cuDNN | 补 MaxPool2d correctness test |
-| `layout` | `cuda/layout/` | `Naive Implemented` | PyTorch | effective bandwidth | 补 concat、permute correctness test |
-| `embedding / indexing` | `cuda/embedding_indexing/` | `Naive Implemented` | PyTorch | PyTorch | 补 slice、gather、topk、sort correctness test |
-| `gemm / matmul` | `cuda/gemm/` | `Planned` | PyTorch / cuBLAS | cuBLAS / cuBLASLt | 实现 CUDA Core SGEMM baseline |
-| `gemv` | `cuda/gemv/` | `Planned` | PyTorch | cuBLAS | 实现 SGEMV baseline |
-| `attention` | `cuda/attention/` | `Planned` | PyTorch SDPA | FlashAttention | 先明确 standard / linear / flash-like 接口 |
-| `convolution depthwise` | `cuda/convolution/` | `Planned` | PyTorch | cuDNN | 在 Conv2d correctness 后实现 depthwise case benchmark |
+| `reduce` | `cuda/reduce/` | `Benchmark Ready` | PyTorch (`sum`, `max`, `argmax`, `softmax`) | PyTorch | 补 row-wise reduce、`logsumexp` 与单 pass 融合 |
+| `convolution` | `cuda/convolution/` | `Correctness Ready` | PyTorch `conv2d`（4 种算法已对拍） | cuDNN | 补 `conv2d_benchmark.cu` 并优化 shared tiling / Tensor Core |
+| `activation` | `cuda/activation/` | `Correctness Ready` | PyTorch (`silu`, `sigmoid`, `exp`) | PyTorch | 向量化读写（`float4`）与 benchmark driver |
+| `elementwise` | `cuda/elementwise/` | `Correctness Ready` | PyTorch (`add`, `sub`, `mul`) | PyTorch | 向量化读写、broadcast 与 benchmark driver |
+| `norm` | `cuda/norm/` | `Correctness Ready` | PyTorch (`batchnorm2d`, `rmsnorm`) | PyTorch | 补 `layernorm`、`groupnorm` 与 vectorized `rmsnorm` |
+| `pooling` | `cuda/pooling/` | `Correctness Ready` | PyTorch `max_pool2d` | PyTorch / cuDNN | 补 `avgpool2d`、tiling 与 benchmark driver |
+| `layout` | `cuda/layout/` | `Correctness Ready` | PyTorch (`cat`, `permute`, `clone`) | effective bandwidth | 补 bank-conflict-free `transpose` 与向量化 |
+| `embedding / indexing` | `cuda/embedding_indexing/` | `Correctness Ready` | PyTorch (`embedding`, `slice`, `gather`, `topk`, `sort`) | PyTorch | 用并行 bitonic/radix 替换单线程 naive `topk/sort` |
+| `gemm / matmul` | `cuda/gemm/` | `Planned` | PyTorch / cuBLAS | cuBLAS / cuBLASLt | 实现 CUDA Core SGEMM baseline 并对标 cuBLAS |
+| `gemv` | `cuda/gemv/` | `Planned` | PyTorch | cuBLAS | 实现 warp-reduce SGEMV baseline |
+| `attention` | `cuda/attention/` | `Planned` | PyTorch SDPA | FlashAttention | 实现 standard attention 与 tiled online-softmax |
 | `quantization` | `cuda/quantization/` | `Planned` | PyTorch / reference | cuBLASLt / CUTLASS | 实现 quantize / dequantize baseline |
-| `fused ops` | `cuda/fused_ops/` | `Planned` | PyTorch 组合表达式 | fused reference | 暂缓，先不考虑融合 |
+| `fused ops` | `cuda/fused_ops/` | `Planned` | PyTorch 组合表达式 | fused reference | 暂缓，先打通核心单算子优化链路 |
 
 ## YOLOX 相关算子落点
 
 | YOLOX 算子 | CUDA 目录 | 当前实现 | 备注 |
 | --- | --- | --- | --- |
-| `Conv2d` | `cuda/convolution/` | `conv2d_nchw` | 支持 bias、stride、padding、dilation、groups |
+| `Conv2d` | `cuda/convolution/` | `conv2d_nchw`（`naive` / `im2col_gemm` / `direct_tiled` / `implicit_gemm`） | 支持 bias、stride、padding、dilation、groups |
 | `BatchNorm2d` | `cuda/norm/` | `batchnorm2d_inference_nchw` | 推理态 per-channel affine |
+| `RMSNorm` | `cuda/norm/` | `rmsnorm` | 块内 warp shuffle 归约 + `rsqrtf` |
 | `SiLU / Swish` | `cuda/activation/` | `silu` | unary elementwise |
 | `Sigmoid` | `cuda/activation/` | `sigmoid` | unary elementwise |
 | `Exp` | `cuda/activation/` | `exp` | bbox decode 相关 |
-| `Add / Sub / Mul` | `cuda/elementwise/` | `add / sub / mul` | binary elementwise |
+| `Add / Sub / Mul` | `cuda/elementwise/` | `add` / `sub` / `mul` | binary elementwise |
 | `MaxPool2d` | `cuda/pooling/` | `maxpool2d_nchw` | SPP 模块 |
 | `Concat` | `cuda/layout/` | `concat_nchw_axis1` | 当前支持 NCHW channel 维拼接 |
 | `Reshape / View` | `cuda/layout/` | `copy_1d` | view 通常是 metadata，不一定需要 kernel |
-| `Permute` | `cuda/layout/` | `permute_nchw_to_nhwc`、`permute_nhwc_to_nchw` | 先覆盖 NCHW/NHWC |
-| `Slice / Strided Slice` | `cuda/embedding_indexing/` | `slice_1d` | 当前是 1D baseline |
-| `Gather` | `cuda/embedding_indexing/` | `gather_1d` | 当前是 1D baseline |
-| `TopK / Sort` | `cuda/embedding_indexing/` | `topk_1d`、`sort_1d` | 当前是单线程 naive baseline |
+| `Permute` | `cuda/layout/` | `permute_nchw_to_nhwc`、`permute_nhwc_to_nchw` | 覆盖 NCHW / NHWC 转换 |
+| `Embedding` | `cuda/embedding_indexing/` | `embedding` | 查表索引（64-bit 展平下标） |
+| `Slice / Strided Slice` | `cuda/embedding_indexing/` | `slice_1d` | 1D strided slice baseline |
+| `Gather` | `cuda/embedding_indexing/` | `gather_1d` | 1D gather（带边界校验） |
+| `TopK / Sort` | `cuda/embedding_indexing/` | `topk_1d`、`sort_1d` | 单线程确定性 tie-break baseline，待并行化 |
 
 ## 短期优先级
 
-1. 为 YOLOX naive 算子补正确性测试，对齐 PyTorch。
-2. 优先测试 `Conv2d -> BatchNorm2d -> SiLU -> MaxPool2d -> Concat`。
-3. 为每个算子补最小 benchmark，输出 `latency`、`GB/s`、`GOPS/GFLOP/s`。
-4. 优先优化 `Conv2d`，因为它是 YOLOX 主要性能热点。
-5. 再优化 `MaxPool2d`、`Concat` 等视觉模型常见 memory-bound 算子。
+1. 为 `Conv2d`、`RMSNorm`、`Activation/Elementwise` 补充 `benchmarks/cuda/*_benchmark.cu` 与 NCU profiling 分析。
+2. 实现 `cuda/gemm/`（CUDA Core Tiled SGEMM -> 向量化双缓冲 -> SM89 Tensor Core）并与 `cuBLAS` 对标。
+3. 补齐 `cuda/attention/`（Standard Attention -> FlashAttention-like Tiled Online Softmax）。
+4. 并行化 `cuda/embedding_indexing/` 中的 `topk_1d` 和 `sort_1d`。
 
-## 正确性测试计划
+## 正确性测试现状
 
 | 测试文件 | 覆盖算子 | 状态 |
 | --- | --- | --- |
-| `tests/test_reduce/scripts/test_reduce.py` | `sum`、`max`、`argmax` | `Done` |
-| `tests/test_conv2d/scripts/test_conv2d.py` | Conv2d | `Done` |
-| `tests/test_yolox_ops/test_yolox_ops.py` | BatchNorm2d、SiLU、MaxPool2d、Concat | `Planned` |
-| `tests/test_activation/test_activation.py` | SiLU、Sigmoid、Exp | `Planned` |
-| `tests/test_elementwise/test_elementwise.py` | Add、Sub、Mul | `Planned` |
-| `tests/test_transform/test_transform.py` | Concat、Permute、Slice、Gather | `Planned` |
+| `tests/test_reduce/scripts/test_reduce.py` | `sum`、`max`、`argmax`、`softmax` | `Done` |
+| `tests/test_conv2d/scripts/test_conv2d.py` | `conv2d`（4 种算法） | `Done` |
+| `tests/test_activation/scripts/test_activation.py` | `silu`、`sigmoid`、`exp` | `Done` |
+| `tests/test_elementwise/scripts/test_elementwise.py` | `add`、`sub`、`mul` | `Done` |
+| `tests/test_embedding_indexing/scripts/test_embedding_indexing.py` | `embedding`、`slice_1d`、`gather_1d`、`topk_1d`、`sort_1d` | `Done` |
+| `tests/test_layout/scripts/test_layout.py` | `concat_nchw_axis1`、`permute_nchw_to_nhwc`、`permute_nhwc_to_nchw`、`copy_1d` | `Done` |
+| `tests/test_norm/scripts/test_norm.py` | `batchnorm2d_inference_nchw`、`rmsnorm` | `Done` |
+| `tests/test_pooling/scripts/test_pooling.py` | `maxpool2d_nchw` | `Done` |
 
 ## Benchmark 计划
 
 | benchmark | 覆盖算子 | 对标 |
 | --- | --- | --- |
-| `benchmarks/cuda/reduce_benchmark.cu` | reduce | PyTorch |
-| `benchmarks/cuda/yolox_ops_benchmark.cu` | Conv2d、BN、SiLU、MaxPool、Concat | PyTorch / cuDNN |
-| `benchmarks/cuda/conv2d_benchmark.cu` | Conv2d | cuDNN |
-| `benchmarks/cuda/activation_benchmark.cu` | unary activation | PyTorch |
-| `benchmarks/cuda/elementwise_benchmark.cu` | binary elementwise | PyTorch |
-| `benchmarks/cuda/transform_benchmark.cu` | concat、permute、copy | effective bandwidth |
+| `benchmarks/cuda/reduce_benchmark.cu` | reduce (`sum`, `max`, `argmax`) | PyTorch (`bench_reduce_torch.py`) |
+| `benchmarks/cuda/conv2d_benchmark.cu` | Conv2d | cuDNN / PyTorch |
+| `benchmarks/cuda/gemm_benchmark.cu` | SGEMM / HGEMM | cuBLAS / cuBLASLt |
+| `benchmarks/cuda/activation_benchmark.cu` | unary activation | PyTorch / 理论带宽 |
+| `benchmarks/cuda/elementwise_benchmark.cu` | binary elementwise | PyTorch / 理论带宽 |
+| `benchmarks/cuda/transform_benchmark.cu` | concat、permute、copy | 理论带宽 |
 
 ## 优化路线
 
@@ -94,16 +95,14 @@
 
 1. naive direct convolution
 2. 支持常见 YOLOX shape correctness
-3. benchmark 对齐 PyTorch / cuDNN
-4. im2col + GEMM
-5. direct tiled convolution
-6. implicit GEMM
-7. Tensor Core / CUTLASS convolution
+3. im2col + GEMM / direct tiled / implicit GEMM
+4. benchmark 对齐 PyTorch / cuDNN
+5. shared memory bank conflict 消除与寄存器分块 / Tensor Core / CUTLASS convolution
 
 ### Elementwise / Activation
 
 1. one thread per element baseline
-2. vectorized load/store
+2. `float4` vectorized load/store
 3. fast math / approximation
 4. memory bandwidth benchmark
 5. 后续再考虑 fusion
@@ -112,7 +111,7 @@
 
 1. naive baseline
 2. coalesced read/write
-3. shared memory 或 tile 优化
+3. shared memory tile 优化（消除 transpose bank conflict）
 4. benchmark effective bandwidth
 5. 特化 YOLOX 常见 shape
 
@@ -121,4 +120,4 @@
 - 算子目录不强制保留 `notes.md`，只有需要记录设计、实验或总结时再创建。
 - 本文件维护 CUDA 算子开发计划和状态总览。
 - 状态变更后同步更新本文件。
-- benchmark 结果和 NCU 分析可以放到按需创建的算子笔记或 `ncu/notes/`。
+- benchmark 结果和 NCU 分析放到 `tests/test_<算子>/profiling/` 或 `ncu/notes/`。
