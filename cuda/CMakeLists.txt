@@ -1,5 +1,6 @@
 add_subdirectory(common)
 add_subdirectory(activation)
+add_subdirectory(attention)
 add_subdirectory(convolution)
 add_subdirectory(elementwise)
 add_subdirectory(embedding_indexing)

@@ -18,7 +18,11 @@ py::object py_self_attention(
     const py::object& query_obj,
     const py::object& key_obj,
     const py::object& value_obj,
-    const bool causal) {
+    const bool causal,
+    const std::string& algo) {
+    if (algo != "standard") {
+        throw std::invalid_argument("self_attention (cpu): unsupported algo '" + algo + "', expected 'standard'");
+    }
     const py::object query = require_tensor(query_obj, "query", false, "float32", 3);
     const py::object key = require_tensor(key_obj, "key", false, "float32", 3);
     const py::object value = require_tensor(value_obj, "value", false, "float32", 3);
@@ -141,6 +145,7 @@ void register_llm_ops(py::module_& m, std::vector<std::string>& ops) {
         "key"_a,
         "value"_a,
         "causal"_a = false,
+        "algo"_a = "standard",
         "Scaled dot-product attention over CPU float32 tensors");
     m.def("rope_1d", &py_rope_1d, "x"_a, "cos"_a, "sin"_a, "1D Rotary Position Embedding");
     m.def("rope_2d", &py_rope_2d, "x"_a, "cos_h"_a, "sin_h"_a, "cos_w"_a, "sin_w"_a, "2D Vision Rotary Position Embedding");

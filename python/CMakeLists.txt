@@ -63,6 +63,7 @@ if(WGKERNEL_ENABLE_CUDA)
     set(WGKERNEL_CUDA_LIBS
         wgkernel_cuda_reduce
         wgkernel_cuda_activation
+        wgkernel_cuda_attention
         wgkernel_cuda_elementwise
         wgkernel_cuda_embedding_indexing
         wgkernel_cuda_gemm
