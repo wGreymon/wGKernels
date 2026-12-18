@@ -10,7 +10,7 @@ if [[ $# -lt 1 ]]; then
     echo "  WGKERNEL_NCU_KERNEL='regex:reduce_sum_v2_kernel'"
     echo "  WGKERNEL_NCU_LAUNCH_SKIP=20"
     echo "  WGKERNEL_NCU_LAUNCH_COUNT=1"
-    echo "  WGKERNEL_NCU_EXPORT=tests/cuda/test_reduce/profiling/reduce_sum_basic"
+    echo "  WGKERNEL_NCU_EXPORT=tests/test_reduce/profiling/reduce_sum_basic"
     exit 1
 fi
 

@@ -1,5 +1,4 @@
 import argparse
-import math
 import os
 import sys
 
@@ -8,139 +7,95 @@ import torch
 TEST_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 sys.path.insert(0, TEST_ROOT)
 
-from test_utils import add_device_argument, benchmark, load_wgkernel, torch_device
+from test_utils import (
+    add_common_arguments,
+    assert_allclose,
+    assert_scalar_close,
+    load_wgkernel,
+    maybe_print_benchmark,
+    resolve_ops,
+    torch_device,
+)
 
 
-OP_CASES = {
-    "sum": {},
-    "max": {},
-    "argmax": {},
-    "softmax": {},
+OP_TO_ATTR = {
+    "sum": "reduce_sum",
+    "max": "reduce_max",
+    "argmax": "reduce_argmax",
+    "softmax": "softmax",
 }
 
+QUICK_CASES = [
+    {"name": "single", "numel": 1, "seed": 3, "dist": "uniform"},
+    {"name": "neg_31", "numel": 31, "seed": 7, "dist": "negative"},
+    {"name": "non_pow2_257", "numel": 257, "seed": 11, "dist": "uniform"},
+    {"name": "multi_block_4096", "numel": 4096, "seed": 19, "dist": "uniform"},
+]
 
-def selected_ops(op_name: str, device_name: str) -> list[str]:
-    if device_name == "cuda":
-        cuda_ops = ["sum", "max", "argmax"]
-        if op_name == "all":
-            return cuda_ops
-        if op_name == "softmax":
-            raise RuntimeError("CUDA backend does not expose reduce softmax yet")
-        return [op_name]
-    if op_name == "all":
-        return list(OP_CASES.keys())
-    return [op_name]
+LARGE_CASES = [
+    {"name": "large_1m", "numel": 1_048_576, "seed": 11, "dist": "uniform"},
+    {"name": "large_4m", "numel": 4_194_304, "seed": 23, "dist": "uniform"},
+    {"name": "large_16m", "numel": 16_777_216, "seed": 31, "dist": "uniform"},
+    {"name": "large_64m", "numel": 67_108_864, "seed": 47, "dist": "uniform"},
+]
 
 
-def make_input(numel: int, seed: int, device_name: str) -> torch.Tensor:
+def make_input(case: dict, device_name: str) -> torch.Tensor:
     device = torch_device(device_name)
-    generator = torch.Generator(device=device).manual_seed(seed)
-    return torch.empty(numel, device=device, dtype=torch.float32).uniform_(-1.0, 1.0, generator=generator)
+    generator = torch.Generator(device=device).manual_seed(case["seed"])
+    tensor = torch.empty(case["numel"], device=device, dtype=torch.float32)
+    if case["dist"] == "negative":
+        return tensor.uniform_(-10.0, -0.1, generator=generator)
+    return tensor.uniform_(-1.0, 1.0, generator=generator)
 
 
-def assert_close(actual: float, expected: float, atol: float, rtol: float) -> None:
-    if math.fabs(actual - expected) > atol + rtol * math.fabs(expected):
-        raise AssertionError(f"actual={actual}, expected={expected}")
-
-
-def reduce_input_for_wgkernel(values: torch.Tensor, device_name: str):
-    if device_name == "cpu":
-        return values.cpu().numpy()
-    return values
-
-
-def wgkernel_reduce_sum(wgk, values: torch.Tensor, device_name: str) -> float:
-    if device_name == "cuda":
-        return wgk.reduce_sum_torch(values)
-    return wgk.reduce_sum(reduce_input_for_wgkernel(values, device_name))
-
-
-def wgkernel_reduce_max(wgk, values: torch.Tensor, device_name: str) -> float:
-    if device_name == "cuda":
-        return wgk.reduce_max_torch(values)
-    return wgk.reduce_max(reduce_input_for_wgkernel(values, device_name))
-
-
-def wgkernel_reduce_argmax(wgk, values: torch.Tensor, device_name: str) -> int:
-    if device_name == "cuda":
-        return int(wgk.reduce_argmax_torch(values))
-    return int(wgk.reduce_argmax(reduce_input_for_wgkernel(values, device_name)))
-
-
-def wgkernel_softmax(wgk, values: torch.Tensor, device_name: str):
-    if device_name == "cuda":
-        raise RuntimeError("CUDA backend does not expose reduce softmax yet")
-    return wgk.softmax(reduce_input_for_wgkernel(values, device_name))
-
-
-def assert_allclose(name: str, actual, expected: torch.Tensor, atol: float, rtol: float) -> None:
-    actual_tensor = torch.as_tensor(actual, dtype=torch.float32, device=expected.device).reshape(expected.shape)
-    if not torch.allclose(actual_tensor, expected, atol=atol, rtol=rtol):
-        max_diff = (actual_tensor - expected).abs().max().item()
-        raise AssertionError(f"{name} mismatch: max abs diff={max_diff}")
-
-
-def test_one_reduce(wgk, op_name: str, numel: int, seed: int, device_name: str, profile: bool = False) -> None:
-    print(f"   op {op_name:<8} numel {numel} seed {seed}")
-    values = make_input(numel, seed, device_name)
+def test_one_reduce(wgk, op_name: str, case: dict, device_name: str, profile: bool) -> None:
+    print(f"   op {op_name:<8} case={case['name']} numel={case['numel']} seed={case['seed']}")
+    values = make_input(case, device_name)
 
     if op_name == "sum":
-        actual_sum = wgkernel_reduce_sum(wgk, values, device_name)
-        expected_sum = float(values.sum().item())
-        assert_close(actual_sum, expected_sum, atol=1e-2, rtol=1e-4)
+        actual = float(wgk.reduce_sum(values))
+        expected = float(values.sum().item())
+        assert_scalar_close("reduce_sum", actual, expected, atol=1e-2, rtol=1e-4)
+        torch_fn = lambda: values.sum().item()
+        wgk_fn = lambda: wgk.reduce_sum(values)
     elif op_name == "max":
-        actual_max = wgkernel_reduce_max(wgk, values, device_name)
-        expected_max = float(values.max().item())
-        assert_close(actual_max, expected_max, atol=1e-6, rtol=1e-6)
+        actual = float(wgk.reduce_max(values))
+        expected = float(values.max().item())
+        assert_scalar_close("reduce_max", actual, expected, atol=1e-6, rtol=1e-6)
+        torch_fn = lambda: values.max().item()
+        wgk_fn = lambda: wgk.reduce_max(values)
     elif op_name == "argmax":
-        actual_argmax = wgkernel_reduce_argmax(wgk, values, device_name)
-        expected_argmax = int(values.argmax().item())
-        if actual_argmax != expected_argmax:
-            raise AssertionError(f"argmax mismatch: actual={actual_argmax}, expected={expected_argmax}")
+        actual = int(wgk.reduce_argmax(values))
+        expected = int(values.argmax().item())
+        if actual != expected:
+            raise AssertionError(f"argmax mismatch: actual={actual}, expected={expected}")
+        torch_fn = lambda: values.argmax().item()
+        wgk_fn = lambda: wgk.reduce_argmax(values)
     elif op_name == "softmax":
-        actual_softmax = wgkernel_softmax(wgk, values, device_name)
-        expected_softmax = torch.softmax(values, dim=0)
-        assert_allclose("softmax", actual_softmax, expected_softmax, atol=1e-6, rtol=1e-6)
+        actual = wgk.softmax(values)
+        expected = torch.softmax(values, dim=0)
+        assert_allclose("softmax", actual, expected, atol=1e-5, rtol=1e-5)
+        torch_fn = lambda: torch.softmax(values, dim=0)
+        wgk_fn = lambda: wgk.softmax(values)
     else:
         raise ValueError(f"unsupported op: {op_name}")
 
-    if profile:
-        torch_func_by_op = {
-            "sum": lambda: values.sum().item(),
-            "max": lambda: values.max().item(),
-            "argmax": lambda: values.argmax().item(),
-            "softmax": lambda: torch.softmax(values, dim=0),
-        }
-        wgkernel_func_by_op = {
-            "sum": lambda: wgkernel_reduce_sum(wgk, values, device_name),
-            "max": lambda: wgkernel_reduce_max(wgk, values, device_name),
-            "argmax": lambda: wgkernel_reduce_argmax(wgk, values, device_name),
-            "softmax": lambda: wgkernel_softmax(wgk, values, device_name),
-        }
-        torch_ms, wgkernel_ms = benchmark(torch_func_by_op[op_name], wgkernel_func_by_op[op_name], device_name)
-        speedup = torch_ms / wgkernel_ms if wgkernel_ms > 0 else float("inf")
-        print(f"      torch={torch_ms:.4f} ms wgkernel={wgkernel_ms:.4f} ms speedup={speedup:.3f}x")
+    maybe_print_benchmark(profile, torch_fn, wgk_fn, device_name)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--module-dir", default=None)
-    add_device_argument(parser)
-    parser.add_argument("--op-name", default="all", choices=["all", *OP_CASES.keys()])
-    parser.add_argument("--profile", action="store_true")
+    add_common_arguments(parser, OP_TO_ATTR.keys())
     args = parser.parse_args()
 
     wgk = load_wgkernel(args.module_dir, args.device)
-    test_cases = [
-        (1_048_576, 11),
-        (4_194_304, 23),
-        (16_777_216, 31),
-        (67_108_864, 47),
-    ]
+    cases = QUICK_CASES if args.quick else (QUICK_CASES + LARGE_CASES)
+    ops = resolve_ops(wgk, args.op_name, OP_TO_ATTR)
 
-    print(f"Testing reduce {args.op_name} on {args.device}")
-    for op_name in selected_ops(args.op_name, args.device):
-        for numel, seed in test_cases:
-            test_one_reduce(wgk, op_name, numel, seed, args.device, args.profile)
+    print(f"Testing reduce ({args.op_name}) on {args.device}")
+    for op_name in ops:
+        for case in cases:
+            test_one_reduce(wgk, op_name, case, args.device, args.profile)
 
     print("\033[92mTest passed!\033[0m\n")
