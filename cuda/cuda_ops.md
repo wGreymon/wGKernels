@@ -24,24 +24,24 @@
 
 | 类别 | 目录 | 当前状态 | 正确性参考 | 性能对标 | 下一步 |
 | --- | --- | --- | --- | --- | --- |
-| `reduce` | `cuda/reduce/` | `Benchmark Ready` | PyTorch (`sum`, `max`, `argmax`, `softmax`) | PyTorch / FlashInfer | 补 `row-wise softmax`、`logsumexp` 与单 pass 融合 |
+| `reduce` | `cuda/reduce/` | `Benchmark Ready` | PyTorch (`reduce_sum`, `reduce_max`, `reduce_argmax`, `softmax`, `row_softmax`, `logsumexp`) | PyTorch / FlashInfer | online single-pass 融合、warp/vec4 优化 |
 | `convolution` | `cuda/convolution/` | `Correctness Ready` | PyTorch `conv2d`（4 种算法已对拍） | cuDNN / CUTLASS | 补 `conv2d_benchmark.cu` 并优化 shared tiling / Tensor Core |
-| `activation` | `cuda/activation/` | `Correctness Ready` | PyTorch (`silu`, `sigmoid`, `exp`) | PyTorch | 向量化读写（`float4`）、补 `relu`/`gelu` 与 benchmark driver |
-| `elementwise` | `cuda/elementwise/` | `Correctness Ready` | PyTorch (`add`, `sub`, `mul`) | PyTorch | 向量化读写、broadcast、补 `div` 与 benchmark driver |
-| `norm` | `cuda/norm/` | `Correctness Ready` | PyTorch (`batchnorm2d`, `rmsnorm`) | PyTorch / FlashInfer | 补 `layernorm`、`groupnorm` 与 vectorized `rmsnorm` |
-| `pooling` | `cuda/pooling/` | `Correctness Ready` | PyTorch `max_pool2d` | PyTorch / cuDNN | 补 `avgpool2d`、`global_avgpool2d`、tiling 与 benchmark driver |
-| `layout` | `cuda/layout/` | `Correctness Ready` | PyTorch (`cat`, `permute`, `clone`) | effective bandwidth | 补 bank-conflict-free `transpose` 与向量化 |
-| `embedding / indexing` | `cuda/embedding_indexing/` | `Correctness Ready` | PyTorch (`embedding`, `slice`, `gather`, `topk`, `sort`) | PyTorch | 用并行 bitonic/radix 替换单线程 naive `topk/sort` |
-| `gemm / matmul` | `cuda/gemm/` | `Planned` | PyTorch / cuBLAS | cuBLAS / cuBLASLt / CUTLASS | P0：实现 CUDA Core SGEMM -> SM89 Tensor Core HGEMM 并对标 cuBLAS |
-| `gemv` | `cuda/gemv/` | `Planned` | PyTorch | cuBLAS / 理论带宽 | P0：实现 warp-reduce SGEMV / HGEMV baseline |
-| `attention` | `cuda/attention/` | `Planned` | PyTorch SDPA | FlashInfer / FlashAttention | P0：Prefill FlashAttention + Decode Split-KV PagedAttention + Linear Attention |
-| `rope / position_encoding` | `cuda/rope/` | `Planned` | PyTorch | FlashInfer | P1：实现 1D RoPE 与多模态 2D / M-RoPE |
-| `kv_cache` | `cuda/kv_cache/` | `Planned` | PyTorch | FlashInfer | P1：实现 Paged KV `reshape_and_cache`（fp16/bf16/fp8） |
-| `moe / grouped_gemm` | `cuda/moe/` | `Planned` | PyTorch | FlashInfer / CUTLASS | P2：实现变长 $M$ `grouped_gemm`、`moe_topk_router`、`token_permute/unpermute` |
-| `sampling & scan` | `cuda/sampling/` | `Planned` | PyTorch `topk`/`sort`/`cumsum` | FlashInfer / CUB | P1：实现并行 `scan` 与无排序 Top-K/Top-P/Min-P Rejection Sampling |
-| `resize / cv_postprocess` | `cuda/resize/` | `Planned` | PyTorch / torchvision | PyTorch / TensorRT | P1/P2：实现 Nearest/Bilinear `resize2d`、Bitmask `gpu_nms`、`grid_sample` |
-| `quantization` | `cuda/quantization/` | `Planned` | PyTorch / reference | cuBLASLt / CUTLASS / FlashInfer | P2：拆分 Weight-Only（W4A16/W8A16 GEMV）与 W8A8（INT8/FP8 GEMM）两条线 |
-| `fused ops` | `cuda/fused_ops/` | `Planned` | PyTorch 组合表达式 | FlashInfer / cuDNN / fused reference | P1/P2：`SwiGLU`、`Residual+RMSNorm`、`QKNorm+RoPE`、`Conv2d+Bias+SiLU` |
+| `activation` | `cuda/activation/` | `Correctness Ready` | PyTorch (`silu`, `sigmoid`, `exp`, `relu`, `gelu`) | PyTorch | 向量化读写（`float4`）、多精度与 benchmark driver |
+| `elementwise` | `cuda/elementwise/` | `Correctness Ready` | PyTorch (`add`, `sub`, `mul`, `div`, `bias_add`) | PyTorch | 向量化读写、通用 broadcast 与 benchmark driver |
+| `norm` | `cuda/norm/` | `Correctness Ready` | PyTorch (`batchnorm2d`, `rmsnorm`, `layernorm`, `groupnorm`) | PyTorch / FlashInfer | vectorized `rmsnorm`/`layernorm` 与 FP16/BF16 |
+| `pooling` | `cuda/pooling/` | `Correctness Ready` | PyTorch (`max_pool2d`, `avg_pool2d`, `adaptive_avg_pool2d`) | PyTorch / cuDNN | shared memory tiling 与 benchmark driver |
+| `layout` | `cuda/layout/` | `Correctness Ready` | PyTorch (`cat`, `permute`, `clone`, `t`) | effective bandwidth | bank-conflict-free shared tile `transpose` 与向量化 |
+| `embedding / indexing` | `cuda/embedding_indexing/` | `Correctness Ready` | PyTorch (`embedding`, `slice`, `gather`, `scatter`, `topk`, `sort`) | PyTorch | 并行 bitonic/radix `sort_1d` 与块级 `topk_1d` |
+| `gemm / matmul` | `cuda/gemm/` | `Correctness Ready` | PyTorch (`sgemm` naive/tiled, `batched_sgemm`, `hgemm`) | cuBLAS / cuBLASLt / CUTLASS | P0：向量化双缓冲 -> SM89 Tensor Core HGEMM 并对标 cuBLAS |
+| `gemv` | `cuda/gemv/` | `Correctness Ready` | PyTorch (`sgemv`, `batched_sgemv`) | cuBLAS / 理论带宽 | P0：`float4` warp-reduce 优化与 HGEMV |
+| `attention` | `cuda/attention/` | `Correctness Ready` | PyTorch (`self_attention` standard/flash_like, `paged_attention_decode`, `linear_attention`) | FlashInfer / FlashAttention | P0：Split-KV Decode、SM89 Tensor Core Prefill 并对标 FlashInfer |
+| `rope / position_encoding` | `cuda/rope/` | `Correctness Ready` | PyTorch (`rope_1d`, `rope_2d`) | FlashInfer | P1：原地 RoPE、FP16/BF16 与 M-RoPE 变体 |
+| `kv_cache` | `cuda/kv_cache/` | `Correctness Ready` | PyTorch (`reshape_and_cache`) | FlashInfer | P1：`FP16/BF16/FP8` 写入、向量化与 NHD/HND 支持 |
+| `moe / grouped_gemm` | `cuda/moe/` | `Correctness Ready` | PyTorch (`moe_topk_router`, `moe_token_permute`, `moe_token_unpermute`, `grouped_sgemm`) | FlashInfer / CUTLASS | P2：持久化 Tile `grouped_gemm` 与无原子 Warp-Aggregated Combine |
+| `sampling & scan` | `cuda/sampling/` | `Correctness Ready` | PyTorch (`prefix_sum_1d`, `topk_topp_sampling`) | FlashInfer / CUB | P1：Decoupled Lookback `scan` 与无排序 Rejection Sampling |
+| `resize / cv_postprocess` | `cuda/resize/` | `Correctness Ready` | PyTorch (`resize2d_nearest_nchw`, `resize2d_bilinear_nchw`, `grid_sample_nchw`, `nms_2d`) | PyTorch / TensorRT | P1/P2：Bitmask 多块并行 `nms_2d` 与向量化访存 |
+| `quantization` | `cuda/quantization/` | `Correctness Ready` | PyTorch (`quantize_per_tensor_int8`, `dequantize_per_tensor_int8`, `quantize_per_token_int8`, `w8a8_gemm`, `w8a16_gemv`) | cuBLASLt / CUTLASS / FlashInfer | P2：`dp4a`/Tensor Core INT8/FP8 与 W4A16 |
+| `fused ops` | `cuda/fused_ops/` | `Correctness Ready` | PyTorch (`fused_swiglu`, `fused_residual_rmsnorm`, `fused_bias_relu`, `fused_bias_gelu`, `fused_conv2d_bias_silu`) | FlashInfer / cuDNN / PyTorch | P1/P2：向量化访存与 `QKNorm+RoPE` |
 
 ## YOLOX 相关算子落点
 
@@ -78,14 +78,24 @@
 
 | 测试文件 | 覆盖算子 | 状态 |
 | --- | --- | --- |
-| `tests/test_reduce/scripts/test_reduce.py` | `sum`、`max`、`argmax`、`softmax` | `Done` |
-| `tests/test_conv2d/scripts/test_conv2d.py` | `conv2d`（4 种算法） | `Done` |
-| `tests/test_activation/scripts/test_activation.py` | `silu`、`sigmoid`、`exp` | `Done` |
-| `tests/test_elementwise/scripts/test_elementwise.py` | `add`、`sub`、`mul` | `Done` |
-| `tests/test_embedding_indexing/scripts/test_embedding_indexing.py` | `embedding`、`slice_1d`、`gather_1d`、`topk_1d`、`sort_1d` | `Done` |
-| `tests/test_layout/scripts/test_layout.py` | `concat_nchw_axis1`、`permute_nchw_to_nhwc`、`permute_nhwc_to_nchw`、`copy_1d` | `Done` |
-| `tests/test_norm/scripts/test_norm.py` | `batchnorm2d_inference_nchw`、`rmsnorm` | `Done` |
-| `tests/test_pooling/scripts/test_pooling.py` | `maxpool2d_nchw` | `Done` |
+| `tests/test_activation/scripts/test_activation.py` | `silu`、`sigmoid`、`exp`、`relu`、`gelu` | `Done` |
+| `tests/test_attention/scripts/test_attention.py` | `self_attention`（`standard`/`flash_like`）、`paged_attention_decode`、`linear_attention` | `Done` |
+| `tests/test_conv2d/scripts/test_conv2d.py` | `conv2d_nchw`（4 种算法） | `Done` |
+| `tests/test_elementwise/scripts/test_elementwise.py` | `add`、`sub`、`mul`、`div`、`bias_add` | `Done` |
+| `tests/test_embedding_indexing/scripts/test_embedding_indexing.py` | `embedding`、`slice_1d`、`gather_1d`、`scatter_1d`、`topk_1d`、`sort_1d` | `Done` |
+| `tests/test_fused_ops/scripts/test_fused_ops.py` | `fused_swiglu`、`fused_residual_rmsnorm`、`fused_bias_relu`、`fused_bias_gelu`、`fused_conv2d_bias_silu` | `Done` |
+| `tests/test_gemm/scripts/test_gemm.py` | `sgemm`（`naive`/`tiled`）、`batched_sgemm`、`hgemm` | `Done` |
+| `tests/test_gemv/scripts/test_gemv.py` | `sgemv`、`batched_sgemv` | `Done` |
+| `tests/test_kv_cache/scripts/test_kv_cache.py` | `reshape_and_cache` | `Done` |
+| `tests/test_layout/scripts/test_layout.py` | `concat_nchw_axis1`、`permute_nchw_to_nhwc`、`permute_nhwc_to_nchw`、`copy_1d`、`transpose_2d` | `Done` |
+| `tests/test_moe/scripts/test_moe.py` | `moe_topk_router`、`moe_token_permute`、`moe_token_unpermute`、`grouped_sgemm` | `Done` |
+| `tests/test_norm/scripts/test_norm.py` | `batchnorm2d_inference_nchw`、`rmsnorm`、`layernorm`、`groupnorm` | `Done` |
+| `tests/test_pooling/scripts/test_pooling.py` | `maxpool2d_nchw`、`avgpool2d_nchw`、`global_avgpool2d_nchw` | `Done` |
+| `tests/test_quantization/scripts/test_quantization.py` | `quantize_per_tensor_int8`、`dequantize_per_tensor_int8`、`quantize_per_token_int8`、`w8a8_gemm`、`w8a16_gemv` | `Done` |
+| `tests/test_reduce/scripts/test_reduce.py` | `reduce_sum`、`reduce_max`、`reduce_argmax`、`softmax`、`row_softmax`、`logsumexp` | `Done` |
+| `tests/test_resize/scripts/test_resize.py` | `resize2d_nearest_nchw`、`resize2d_bilinear_nchw`、`grid_sample_nchw`、`nms_2d` | `Done` |
+| `tests/test_rope/scripts/test_rope.py` | `rope_1d`、`rope_2d` | `Done` |
+| `tests/test_sampling/scripts/test_sampling.py` | `prefix_sum_1d`、`topk_topp_sampling` | `Done` |
 
 ## Benchmark 计划
 

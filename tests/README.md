@@ -35,9 +35,16 @@ python3 tests/run_tests.py --device cuda --filter conv2d
 # 运行单个算子测试或附加延迟对比（--profile）
 python3 tests/test_reduce/scripts/test_reduce.py --device cuda
 python3 tests/test_reduce/scripts/test_reduce.py --device cuda --op-name softmax
+python3 tests/test_attention/scripts/test_attention.py --device cuda
+python3 tests/test_moe/scripts/test_moe.py --device cuda
 python3 tests/test_conv2d/scripts/test_conv2d.py --device cuda --profile
 python3 tests/test_layout/scripts/test_layout.py --device cpu
 python3 tests/test_attention/scripts/test_attention.py --device cpu --quick
 ```
 
-当前已接通并编译的 pybind 模块为 `wgkernel_cpu` 和 `wgkernel_cuda`。`simd`、`cutlass`、`metax` 后端在接入统一 API 后即可直接复用同一套测试脚本运行。
+当前已接通并编译的 pybind 模块为 `wgkernel_cpu`（覆盖 12 类核心算子含 `self_attention`，共 43 个算子）和 `wgkernel_cuda`（覆盖全部 18 类 CV + LLM 算子，共 66 个算子）；共包含 **18 个测试套件**：
+
+- 基础与常规序列（CPU + CUDA）：`test_activation`、`test_conv2d`、`test_elementwise`、`test_embedding_indexing`、`test_gemm`、`test_gemv`、`test_layout`、`test_norm`、`test_pooling`、`test_reduce`、`test_rope`、`test_attention`（其中 `paged_attention_decode` / `linear_attention` 为 CUDA-only，在 CPU 上自动 `[SKIP]`）
+- GPU 专项扩展（CUDA only，CPU 上通过 `resolve_ops` 自动 `[SKIP]`）：`test_kv_cache`、`test_moe`、`test_sampling`、`test_resize`、`test_quantization`、`test_fused_ops`
+
+`simd`、`cutlass`、`metax` 后端在接入统一 API 后即可直接复用同一套测试脚本运行。

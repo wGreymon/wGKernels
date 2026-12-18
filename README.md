@@ -138,18 +138,18 @@ README 只维护最适合横向比较的代表性结果。
 
 | category | op | shape/computing size | dtype | cpu | python/pytorch | cuda | cutlass | note |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| `activation` | `silu` | `numel=67,108,864` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA naive baselines ready |
+| `activation` | `silu` / `relu` / `gelu` | `numel=67,108,864` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA baselines ready |
 |  | `sigmoid` | `numel=67,108,864` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA naive baselines ready |
 |  | `exp` | `numel=67,108,864` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA naive baselines ready |
-| `elementwise` | `add / sub / mul` | `shape=(16384,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA naive baselines ready |
-| `embedding / indexing` | `embedding` | `weight=(128000,4096), indices=(8,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA naive baselines ready |
-| `gemm / matmul` | `sgemm` | `M=N=K=4096` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline ready |
-| `attention` | `self_attention` | `batch=4, q=2048, kv=2048, d=128, vd=128` | `fp32` | TBD | TBD | TBD | TBD | CPU scalar baseline ready |
+| `elementwise` | `add / sub / mul / div / bias_add` | `shape=(16384,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA baselines ready |
+| `embedding / indexing` | `embedding / slice / gather / scatter` | `weight=(128000,4096), indices=(8,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA baselines ready |
+| `gemm / matmul` | `sgemm / batched_sgemm / hgemm` | `M=N=K=4096` | `fp32/fp16` | TBD | TBD | TBD | TBD | CPU + CUDA baselines ready |
+| `attention` | `self_attention` | `batch=4, q=2048, kv=2048, d=128, vd=128` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA (`standard`/`flash_like`) ready |
 | `convolution` | `conv2d_nchw` | `n=8, cin=256, cout=256, h=w=56, k=3` | `fp32` | TBD | TBD | TBD | TBD | CPU naive + CUDA 4 algos ready |
 | `norm` | `batchnorm2d_inference_nchw` | `shape=(64,512,14,14)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA naive baselines ready |
-|  | `rmsnorm` | `shape=(8,4096,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA warp-reduce baselines ready |
-| `pooling` | `maxpool2d_nchw` | `shape=(32,256,112,112), k=2,s=2` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA naive baselines ready |
-| `layout` | `concat / permute / copy` | `shape=(16,128,56,56)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA naive baselines ready |
+|  | `rmsnorm / layernorm / groupnorm` | `shape=(8,4096,4096)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA baselines ready |
+| `pooling` | `maxpool2d / avgpool2d / global_avgpool2d` | `shape=(32,256,112,112), k=2,s=2` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA baselines ready |
+| `layout` | `concat / permute / copy / transpose` | `shape=(16,128,56,56)` | `fp32` | TBD | TBD | TBD | TBD | CPU + CUDA baselines ready |
 | `reduce` | `sum` | `numel=67,108,864` | `fp32` | TBD | TBD | 1.0816 ms | TBD | CUDA handwritten v2, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
 |  | `max` | `numel=67,108,864` | `fp32` | TBD | TBD | 1.0812 ms | TBD | CUDA handwritten v2, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
 |  | `argmax` | `numel=67,108,864` | `fp32` | TBD | TBD | 1.1303 ms | TBD | CUDA handwritten v1, [analysis](tests/test_reduce/profiling/reduce_performance_analysis.md) |
@@ -185,7 +185,7 @@ cmake --build build -j
 运行统一测试与单个算子脚本（`test_utils.py` 会自动探测 `build/python`，无需手动设置 `PYTHONPATH`）：
 
 ```bash
-# CTest 快速回归（覆盖 CPU quick + CUDA quick）
+# CTest 快速回归（覆盖 12 类 CPU 算子与全部 18 类 GPU quick 用例；GPU-only 算子在 CPU 后端自动 [SKIP]）
 ctest --test-dir build --output-on-failure
 
 # 一键运行全量测试（支持 --quick、--profile、--filter）
@@ -194,37 +194,41 @@ python3 tests/run_tests.py --device cpu --quick
 
 # 运行单个算子测试脚本
 python3 tests/test_reduce/scripts/test_reduce.py --device cuda
+python3 tests/test_attention/scripts/test_attention.py --device cuda
+python3 tests/test_moe/scripts/test_moe.py --device cuda
 python3 tests/test_conv2d/scripts/test_conv2d.py --device cuda
 python3 tests/test_activation/scripts/test_activation.py --device cpu --op-name silu
 ```
 
 ## 当前实现进度
 
+目前全部 **18 大类算子**均已在 **CUDA（`wgkernel_cuda`，66 个导出算子）** 完成 v1 baseline 与 PyTorch 对拍验证；**CPU（`wgkernel_cpu`，43 个导出算子）** 覆盖前 12 个基础与序列核心大类（含 `self_attention`），其余 7 类 GPU 专项扩展在 CPU 测试中通过 `resolve_ops` 自动 `[SKIP]`。
+
 > 状态说明：
 > `Not Started`：尚未开始
-> `In Progress`：正在推进（含 baseline / 部分算法）
+> `In Progress`：v1 baseline 与正确性测试就绪，继续推进高性能优化 / 多精度（FP16/BF16/INT8/FP8） / NCU benchmark
 > `Done`：当前阶段完成并通过基本验证
 
-| 类别 | 代表算子 | 当前状态 | 已实现（CPU / CUDA） | 待实现与优化重点 |
+| 类别 | 代表算子 | 当前状态 | 已实现（CPU / CUDA） | 下一步优化重点 |
 | --- | --- | --- | --- | --- |
-| `reduce` | `sum`、`max`、`argmax`、`softmax`、`row-wise softmax`、`logsumexp` | `In Progress` | CPU + CUDA：`sum`、`max`、`argmax`、`softmax`（1D） | `row-wise softmax`、`logsumexp`、单 pass warp/block 优化 |
-| `convolution` | `conv2d`、`depthwise`、`im2col`、`implicit_gemm` | `In Progress` | CPU：`conv2d_nchw`；CUDA：`naive`、`im2col_gemm`、`direct_tiled`、`implicit_gemm` | SM89 分块/Tensor Core、CUTLASS 与 `cuDNN` 对标 |
-| `activation` | `silu`、`sigmoid`、`exp`、`relu`、`gelu` | `In Progress` | CPU + CUDA：`silu`、`sigmoid`、`exp` | `float4` 向量化读写、`relu` / `gelu` |
-| `elementwise` | `add`、`sub`、`mul`、`div` | `In Progress` | CPU + CUDA：`add`、`sub`、`mul` | `float4` 向量化读写、broadcast、`div` |
-| `norm` | `batchnorm2d`、`rmsnorm`、`layernorm` | `In Progress` | CPU + CUDA：`batchnorm2d_inference_nchw`、`rmsnorm` | `layernorm`、`groupnorm`、vectorized `rmsnorm` |
-| `pooling` | `maxpool2d_nchw`、`avgpool2d`、`global_avgpool2d` | `In Progress` | CPU + CUDA：`maxpool2d_nchw` | `avgpool2d`、`global_avgpool2d`、shared memory tiling |
-| `layout` | `concat`、`permute`、`copy_1d`、`transpose` | `In Progress` | CPU + CUDA：`concat_nchw_axis1`、`permute_nchw_to_nhwc`、`permute_nhwc_to_nchw`、`copy_1d` | shared memory bank-conflict-free `transpose` |
-| `embedding / indexing` | `embedding`、`slice_1d`、`gather_1d`、`topk_1d`、`sort_1d` | `In Progress` | CPU + CUDA：`embedding`、`slice_1d`、`gather_1d`、`topk_1d`、`sort_1d` | 并行 bitonic/radix `sort_1d` 与块级 `topk_1d` |
-| `gemm / matmul` | `sgemm`、`hgemm`、`bf16 gemm`、`batched gemm` | `In Progress` | CPU：`sgemm` | CUDA Core Tiled SGEMM -> SM89 Tensor Core `hgemm`、`cuBLAS` 对标 |
-| `attention` | `self_attention`、Prefill `FlashAttention`、Decode `Split-KV/PagedAttention`、Linear Attention | `In Progress` | CPU：`self_attention` | CUDA standard / Prefill FlashAttention / Decode Split-KV PagedAttention、Linear Attention（Gated DeltaNet） |
-| `gemv` | `sgemv`、`hgemv`、`batched gemv` | `Not Started` | - | CPU + CUDA warp-reduce `sgemv` / `hgemv` |
-| `rope / position_encoding` | `rope_1d`、`rope_2d`、`mrope` | `Not Started` | - | CPU + CUDA 原地 `rope`、多模态 `2D / M-RoPE` |
-| `kv_cache` | `reshape_and_cache`（Paged KV NHD/HND） | `Not Started` | - | Paged KV Cache 写入与 fp16/bf16/fp8 转换 |
-| `moe / grouped_gemm` | `grouped_gemm`、`moe_topk_router`、`token_permute / unpermute` | `Not Started` | - | 变长 $M$ `grouped_gemm`、MoE Dispatch/Combine |
-| `sampling & scan` | `topk_topp_sampling`、`min_p_sampling`、`prefix_sum (scan)` | `Not Started` | - | 并行 Blelloch/Decoupled Lookback `scan`、FlashInfer 风格无排序 Rejection Sampling |
-| `resize / cv_postprocess` | `resize2d (nearest / bilinear)`、`gpu_nms`、`grid_sample` | `Not Started` | - | YOLOX/分割上采样插值、Bitmask `gpu_nms`、`grid_sample` |
-| `quantization` | W4A16/W8A16（Weight-Only）、W8A8（INT8/FP8）、`quantize/dequantize` | `Not Started` | - | Decode 访存受限 W4A16 GEMV 与 Prefill Tensor Core W8A8/FP8 GEMM |
-| `fused ops` | LLM（`SwiGLU`、`Residual+RMSNorm`、`QKNorm+RoPE`）、CV（`Conv2d+Bias+SiLU`、`Bias+ReLU/GELU`） | `Not Started` | - | 带宽受限高收益融合算子，对标 `FlashInfer / PyTorch` |
+| `reduce` | `reduce_sum`、`reduce_max`、`reduce_argmax`、`softmax`、`row_softmax`、`logsumexp` | `In Progress` | CPU + CUDA：`reduce_sum`、`reduce_max`、`reduce_argmax`、`softmax`、`row_softmax`、`logsumexp` | online single-pass 融合、warp/vec4 与 benchmark |
+| `convolution` | `conv2d_nchw`（`naive`、`im2col_gemm`、`direct_tiled`、`implicit_gemm`） | `In Progress` | CPU：`conv2d_nchw`；CUDA：4 种算法 | SM89 分块 / Tensor Core、CUTLASS 与 `cuDNN` 对标 |
+| `activation` | `silu`、`sigmoid`、`exp`、`relu`、`gelu` | `In Progress` | CPU + CUDA：5 个算子全覆盖 | `float4` 向量化读写与多精度模板 |
+| `elementwise` | `add`、`sub`、`mul`、`div`、`bias_add` | `In Progress` | CPU + CUDA：5 个算子全覆盖 | `float4` 向量化读写与通用 broadcast |
+| `norm` | `batchnorm2d_inference_nchw`、`rmsnorm`、`layernorm`、`groupnorm` | `In Progress` | CPU + CUDA：4 个算子全覆盖 | `float4` vectorized norm 与 `FP16/BF16` 支持 |
+| `pooling` | `maxpool2d_nchw`、`avgpool2d_nchw`、`global_avgpool2d_nchw` | `In Progress` | CPU + CUDA：3 个算子全覆盖 | shared memory tiling 与 benchmark driver |
+| `layout` | `concat_nchw_axis1`、`permute_nchw_to_nhwc`、`permute_nhwc_to_nchw`、`copy_1d`、`transpose_2d` | `In Progress` | CPU + CUDA：5 个算子全覆盖 | bank-conflict-free shared tile `transpose` 与向量化 |
+| `embedding / indexing` | `embedding`、`slice_1d`、`gather_1d`、`scatter_1d`、`topk_1d`、`sort_1d` | `In Progress` | CPU + CUDA：6 个算子全覆盖 | 并行 bitonic/radix `sort_1d` 与块级 `topk_1d` |
+| `gemm / matmul` | `sgemm`（`naive`/`tiled`）、`batched_sgemm`、`hgemm` | `In Progress` | CPU + CUDA：`sgemm`、`batched_sgemm`、`hgemm` | SM89 double-buffer / Tensor Core WMMA/MMA 与 `cuBLAS` 对标 |
+| `gemv` | `sgemv`、`batched_sgemv` | `In Progress` | CPU + CUDA：`sgemv`、`batched_sgemv` | `float4` 向量化 warp-reduce 与 `hgemv` |
+| `rope / position_encoding` | `rope_1d`、`rope_2d` | `In Progress` | CPU + CUDA：`rope_1d`、`rope_2d` | 原地 RoPE、`FP16/BF16` 与 M-RoPE 变体 |
+| `kv_cache` | `reshape_and_cache` | `In Progress` | CUDA only：`reshape_and_cache` | `FP16/BF16/FP8` 写入、向量化与 HND/NHD 布局扩展 |
+| `attention` | `self_attention`（`standard`/`flash_like`）、`paged_attention_decode`、`linear_attention` | `In Progress` | CPU：`self_attention`；CUDA：`self_attention`（2 算法）、`paged_attention_decode`、`linear_attention` | Split-KV Decode、SM89 Tensor Core Prefill 与 `FlashInfer` 对标 |
+| `moe / grouped_gemm` | `moe_topk_router`、`moe_token_permute`、`moe_token_unpermute`、`grouped_sgemm` | `In Progress` | CUDA only：4 个算子全覆盖 | 持久化 Tile `grouped_gemm` 与无原子 Warp-Aggregated Combine |
+| `sampling & scan` | `prefix_sum_1d`、`topk_topp_sampling` | `In Progress` | CUDA only：`prefix_sum_1d`（多级递归 scan）、`topk_topp_sampling` | Decoupled Lookback `scan`、大词表与无排序 Rejection Sampling |
+| `resize / cv_postprocess` | `resize2d_nearest_nchw`、`resize2d_bilinear_nchw`、`grid_sample_nchw`、`nms_2d` | `In Progress` | CUDA only：4 个算子全覆盖 | Bitmask 多块并行 `nms_2d` 与纹理/向量化访存 |
+| `quantization` | `quantize_per_tensor_int8`、`dequantize_per_tensor_int8`、`quantize_per_token_int8`、`w8a8_gemm`、`w8a16_gemv` | `In Progress` | CUDA only：5 个算子全覆盖 | `dp4a` / Tensor Core INT8/FP8、`W4A16` 与量化融合 |
+| `fused ops` | `fused_swiglu`、`fused_residual_rmsnorm`、`fused_bias_relu`、`fused_bias_gelu`、`fused_conv2d_bias_silu` | `In Progress` | CUDA only：5 个算子全覆盖 | 向量化访存、`QKNorm+RoPE` 与 `FlashInfer` 对标 |
 
 ## 后续计划（P0 / P1 / P2 梯队路线）
 
