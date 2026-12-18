@@ -1,5 +1,6 @@
 #include "cpu/convolution.hpp"
 
+#include <cstdint>
 #include <stdexcept>
 
 namespace wgkernel::cpu {
@@ -20,6 +21,8 @@ void check_conv2d_args(
     const int w_out,
     const int stride_h,
     const int stride_w,
+    const int pad_h,
+    const int pad_w,
     const int dilation_h,
     const int dilation_w,
     const int groups) {
@@ -30,6 +33,9 @@ void check_conv2d_args(
         h_out <= 0 || w_out <= 0 || stride_h <= 0 || stride_w <= 0 || dilation_h <= 0 || dilation_w <= 0 ||
         groups <= 0) {
         throw std::invalid_argument("conv2d dimensions must be positive");
+    }
+    if (pad_h < 0 || pad_w < 0) {
+        throw std::invalid_argument("conv2d padding must be non-negative");
     }
     if (c_in % groups != 0 || c_out % groups != 0) {
         throw std::invalid_argument("c_in and c_out must be divisible by groups");
@@ -74,6 +80,8 @@ void conv2d_nchw(
         w_out,
         stride_h,
         stride_w,
+        pad_h,
+        pad_w,
         dilation_h,
         dilation_w,
         groups);
@@ -101,13 +109,16 @@ void conv2d_nchw(
                                     continue;
                                 }
 
-                                const int input_index = ((ni * c_in + ci) * h_in + hi) * w_in + wi;
-                                const int weight_index = ((co * c_in_per_group + ci_group) * k_h + kh) * k_w + kw;
+                                const std::int64_t input_index =
+                                    ((static_cast<std::int64_t>(ni) * c_in + ci) * h_in + hi) * w_in + wi;
+                                const std::int64_t weight_index =
+                                    ((static_cast<std::int64_t>(co) * c_in_per_group + ci_group) * k_h + kh) * k_w + kw;
                                 accumulator += input[input_index] * weight[weight_index];
                             }
                         }
                     }
-                    const int output_index = ((ni * c_out + co) * h_out + ho) * w_out + wo;
+                    const std::int64_t output_index =
+                        ((static_cast<std::int64_t>(ni) * c_out + co) * h_out + ho) * w_out + wo;
                     output[output_index] = accumulator;
                 }
             }

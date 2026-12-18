@@ -1,6 +1,6 @@
 add_library(wgkernel_cpu_norm STATIC
-    batchNorm.cc
-    rmsNorm.cc
+    batchnorm.cc
+    rmsnorm.cc
 )
 
 target_include_directories(wgkernel_cpu_norm
