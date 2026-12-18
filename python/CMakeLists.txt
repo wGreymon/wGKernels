@@ -40,6 +40,7 @@ if(WGKERNEL_ENABLE_CPU)
         wgkernel_cpu_elementwise
         wgkernel_cpu_embedding_indexing
         wgkernel_cpu_gemm
+        wgkernel_cpu_gemv
         wgkernel_cpu_layout
         wgkernel_cpu_norm
         wgkernel_cpu_pooling
@@ -64,6 +65,7 @@ if(WGKERNEL_ENABLE_CUDA)
         wgkernel_cuda_elementwise
         wgkernel_cuda_embedding_indexing
         wgkernel_cuda_gemm
+        wgkernel_cuda_gemv
         wgkernel_cuda_layout
         wgkernel_cuda_norm
         wgkernel_cuda_convolution

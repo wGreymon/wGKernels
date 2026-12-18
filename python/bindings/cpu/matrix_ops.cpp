@@ -2,6 +2,7 @@
 #include "torch_utils.hpp"
 
 #include "cpu/gemm.hpp"
+#include "cpu/gemv.hpp"
 
 #include <cstdint>
 #include <stdexcept>
@@ -95,14 +96,61 @@ py::object py_hgemm(const py::object& lhs_obj, const py::object& rhs_obj) {
     return output;
 }
 
+py::object py_sgemv(const py::object& mat_obj, const py::object& vec_obj) {
+    const py::object mat = require_tensor(mat_obj, "mat", false, "float32", 2);
+    const py::object vec = require_tensor(vec_obj, "vec", false, "float32", 1);
+    require_same_device(mat, vec, "sgemv");
+
+    const std::int64_t m = mat.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t k = mat.attr("size")(1).cast<std::int64_t>();
+    if (vec.attr("size")(0).cast<std::int64_t>() != k) {
+        throw std::invalid_argument("sgemv: mat.shape[1] must equal vec.shape[0]");
+    }
+
+    py::object output = make_empty_tensor({m}, mat.attr("device"), "float32");
+    wgkernel::cpu::sgemv(
+        tensor_data_ptr<float>(mat),
+        tensor_data_ptr<float>(vec),
+        tensor_data_ptr<float>(output),
+        m,
+        k);
+    return output;
+}
+
+py::object py_batched_sgemv(const py::object& mat_obj, const py::object& vec_obj) {
+    const py::object mat = require_tensor(mat_obj, "mat", false, "float32", 3);
+    const py::object vec = require_tensor(vec_obj, "vec", false, "float32", 2);
+    require_same_device(mat, vec, "batched_sgemv");
+
+    const std::int64_t batch = mat.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t m = mat.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t k = mat.attr("size")(2).cast<std::int64_t>();
+    if (vec.attr("size")(0).cast<std::int64_t>() != batch ||
+        vec.attr("size")(1).cast<std::int64_t>() != k) {
+        throw std::invalid_argument("batched_sgemv: vec shape must match [batch, k]");
+    }
+
+    py::object output = make_empty_tensor({batch, m}, mat.attr("device"), "float32");
+    wgkernel::cpu::batched_sgemv(
+        tensor_data_ptr<float>(mat),
+        tensor_data_ptr<float>(vec),
+        tensor_data_ptr<float>(output),
+        batch,
+        m,
+        k);
+    return output;
+}
+
 }  // namespace
 
 void register_matrix_ops(py::module_& m, std::vector<std::string>& ops) {
     m.def("sgemm", &py_sgemm, "lhs"_a, "rhs"_a, "algo"_a = "naive", "Float32 GEMM: lhs[M,K] @ rhs[K,N]");
     m.def("batched_sgemm", &py_batched_sgemm, "lhs"_a, "rhs"_a, "Batched float32 GEMM: [B,M,K] @ [B,K,N]");
     m.def("hgemm", &py_hgemm, "lhs"_a, "rhs"_a, "Float16 GEMM with fp32 accumulation");
+    m.def("sgemv", &py_sgemv, "mat"_a, "vec"_a, "Float32 GEMV: mat[M,K] @ vec[K]");
+    m.def("batched_sgemv", &py_batched_sgemv, "mat"_a, "vec"_a, "Batched float32 GEMV: [B,M,K] @ [B,K]");
 
-    ops.insert(ops.end(), {"sgemm", "batched_sgemm", "hgemm"});
+    ops.insert(ops.end(), {"sgemm", "batched_sgemm", "hgemm", "sgemv", "batched_sgemv"});
 }
 
 }  // namespace wgkernel::py_bindings
