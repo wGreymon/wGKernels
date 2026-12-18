@@ -3,16 +3,24 @@ project(wgkernel_python LANGUAGES CXX)
 
 # Build per-device pybind modules against the already-compiled backend libraries.
 # This directory is included from the top-level CMakeLists.txt.
-# Usage (from top-level build directory):
-#   cmake --build . --target wgkernel_cuda -j
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# pybind11 cmake files from pip-installed package.
-set(pybind11_DIR "/home/wgreymon/miniconda3/envs/jnz_env/lib/python3.12/site-packages/pybind11/share/cmake/pybind11/")
+if(NOT DEFINED pybind11_DIR)
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" -c "import pybind11; print(pybind11.get_cmake_dir())"
+        OUTPUT_VARIABLE _wgkernel_pybind11_dir
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        RESULT_VARIABLE _wgkernel_pybind11_rc
+    )
+    if(_wgkernel_pybind11_rc EQUAL 0 AND EXISTS "${_wgkernel_pybind11_dir}")
+        set(pybind11_DIR "${_wgkernel_pybind11_dir}" CACHE PATH "Path to pybind11 CMake config")
+        list(PREPEND CMAKE_PREFIX_PATH "${_wgkernel_pybind11_dir}")
+    endif()
+endif()
 find_package(pybind11 CONFIG REQUIRED)
 
 if(WGKERNEL_ENABLE_CPU)
@@ -21,13 +29,14 @@ if(WGKERNEL_ENABLE_CPU)
     )
 
     target_link_libraries(wgkernel_cpu PRIVATE
-        ${pybind11_LIBRARIES}
+        wgkernel_project_options
         wgkernel_cpu_activation
         wgkernel_cpu_attention
         wgkernel_cpu_convolution
         wgkernel_cpu_elementwise
         wgkernel_cpu_embedding_indexing
         wgkernel_cpu_gemm
+        wgkernel_cpu_layout
         wgkernel_cpu_norm
         wgkernel_cpu_pooling
         wgkernel_cpu_reduce
@@ -35,7 +44,7 @@ if(WGKERNEL_ENABLE_CPU)
 
     target_include_directories(wgkernel_cpu PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${pybind11_INCLUDE_DIRS}
+        ${CMAKE_CURRENT_SOURCE_DIR}/bindings
     )
 endif()
 
@@ -57,18 +66,17 @@ if(WGKERNEL_ENABLE_CUDA)
     )
 
     pybind11_add_module(wgkernel_cuda
-        bindings/pybind_module.cpp
+        bindings/cuda_module.cpp
     )
 
     target_link_libraries(wgkernel_cuda PRIVATE
-        ${pybind11_LIBRARIES}
-        ${CUDAToolkit_LIBRARY}
+        wgkernel_project_options
         CUDA::cudart
         ${WGKERNEL_CUDA_LIBS}
     )
 
     target_include_directories(wgkernel_cuda PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../include
-        ${pybind11_INCLUDE_DIRS}
+        ${CMAKE_CURRENT_SOURCE_DIR}/bindings
     )
 endif()

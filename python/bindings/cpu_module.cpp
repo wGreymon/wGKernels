@@ -1,5 +1,4 @@
-#include <pybind11/numpy.h>
-#include <pybind11/pybind11.h>
+#include "torch_utils.hpp"
 
 #include "cpu/activation.hpp"
 #include "cpu/attention.hpp"
@@ -7,203 +6,216 @@
 #include "cpu/elementwise.hpp"
 #include "cpu/embedding_indexing.hpp"
 #include "cpu/gemm.hpp"
+#include "cpu/layout.hpp"
 #include "cpu/norm.hpp"
 #include "cpu/pooling.hpp"
 #include "cpu/reduce.hpp"
 
 #include <cstdint>
 #include <stdexcept>
+#include <string>
+#include <tuple>
 #include <vector>
 
-namespace py = pybind11;
+namespace {
 
-py::array_t<float> require_float32_array(const py::array_t<float, py::array::c_style | py::array::forcecast>& input) {
-    py::buffer_info info = input.request();
-    if (info.ndim == 0 || info.size <= 0) {
-        throw std::runtime_error("input must have at least one element");
-    }
-    return input;
-}
+using namespace wgkernel::py_utils;
 
-py::buffer_info require_float32_ndim(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& input,
-    const char* name,
-    const int ndim) {
-    py::buffer_info info = input.request();
-    if (info.ndim != ndim) {
-        throw std::runtime_error(std::string(name) + " must be a rank-" + std::to_string(ndim) + " array");
-    }
-    if (info.size <= 0) {
-        throw std::runtime_error(std::string(name) + " must have at least one element");
-    }
-    return info;
-}
+// ─────────────────────────────────────────────────────────────────────────────
+// Activation / Elementwise
+// ─────────────────────────────────────────────────────────────────────────────
 
-py::buffer_info require_int64_array(
-    const py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>& input,
-    const char* name) {
-    py::buffer_info info = input.request();
-    if (info.ndim == 0 || info.size <= 0) {
-        throw std::runtime_error(std::string(name) + " must have at least one element");
-    }
-    return info;
-}
-
-py::array_t<float> py_silu(const py::array_t<float, py::array::c_style | py::array::forcecast>& input) {
-    const py::array_t<float> values = require_float32_array(input);
-    const py::buffer_info info = values.request();
-    py::array_t<float> output(info.size);
-    wgkernel::cpu::silu(
-        static_cast<const float*>(info.ptr),
-        static_cast<float*>(output.request().ptr),
-        static_cast<std::int64_t>(info.size));
+template <void (*Fn)(const float*, float*, std::int64_t)>
+py::object run_unary(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32");
+    py::object output = make_empty_like(input);
+    Fn(tensor_data_ptr<float>(input), tensor_data_ptr<float>(output), tensor_numel(input));
     return output;
 }
 
-py::array_t<float> py_sigmoid(const py::array_t<float, py::array::c_style | py::array::forcecast>& input) {
-    const py::array_t<float> values = require_float32_array(input);
-    const py::buffer_info info = values.request();
-    py::array_t<float> output(info.size);
-    wgkernel::cpu::sigmoid(
-        static_cast<const float*>(info.ptr),
-        static_cast<float*>(output.request().ptr),
-        static_cast<std::int64_t>(info.size));
+template <void (*Fn)(const float*, const float*, float*, std::int64_t)>
+py::object run_binary(const py::object& lhs_obj, const py::object& rhs_obj, const char* op_name) {
+    const py::object lhs = require_tensor(lhs_obj, "lhs", false, "float32");
+    const py::object rhs = require_tensor(rhs_obj, "rhs", false, "float32");
+    require_same_device(lhs, rhs, op_name);
+    require_same_shape(lhs, rhs, op_name);
+
+    py::object output = make_empty_like(lhs);
+    Fn(
+        tensor_data_ptr<float>(lhs),
+        tensor_data_ptr<float>(rhs),
+        tensor_data_ptr<float>(output),
+        tensor_numel(lhs));
     return output;
 }
 
-py::array_t<float> py_exp(const py::array_t<float, py::array::c_style | py::array::forcecast>& input) {
-    const py::array_t<float> values = require_float32_array(input);
-    const py::buffer_info info = values.request();
-    py::array_t<float> output(info.size);
-    wgkernel::cpu::exp(
-        static_cast<const float*>(info.ptr),
-        static_cast<float*>(output.request().ptr),
-        static_cast<std::int64_t>(info.size));
+// ─────────────────────────────────────────────────────────────────────────────
+// Reduce
+// ─────────────────────────────────────────────────────────────────────────────
+
+float py_reduce_sum(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32");
+    return wgkernel::cpu::reduce_sum(tensor_data_ptr<float>(input), tensor_numel(input));
+}
+
+float py_reduce_max(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32");
+    return wgkernel::cpu::reduce_max(tensor_data_ptr<float>(input), tensor_numel(input));
+}
+
+std::int64_t py_reduce_argmax(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32");
+    return wgkernel::cpu::reduce_argmax(tensor_data_ptr<float>(input), tensor_numel(input));
+}
+
+py::object py_softmax(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32");
+    py::object output = make_empty_like(input);
+    wgkernel::cpu::softmax(tensor_data_ptr<float>(input), tensor_data_ptr<float>(output), tensor_numel(input));
     return output;
 }
 
-py::array_t<float> py_add(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& lhs,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& rhs) {
-    const py::array_t<float> lhs_values = require_float32_array(lhs);
-    const py::array_t<float> rhs_values = require_float32_array(rhs);
-    const py::buffer_info lhs_info = lhs_values.request();
-    const py::buffer_info rhs_info = rhs_values.request();
+// ─────────────────────────────────────────────────────────────────────────────
+// Embedding / Indexing
+// ─────────────────────────────────────────────────────────────────────────────
 
-    if (lhs_info.ndim != rhs_info.ndim) {
-        throw std::runtime_error("lhs and rhs must have the same rank");
-    }
-    for (int dim = 0; dim < lhs_info.ndim; ++dim) {
-        if (lhs_info.shape[dim] != rhs_info.shape[dim]) {
-            throw std::runtime_error("lhs and rhs must have the same shape");
-        }
-    }
+py::object py_embedding(const py::object& weight_obj, const py::object& indices_obj) {
+    const py::object weight = require_tensor(weight_obj, "weight", false, "float32", 2);
+    const py::object indices = require_tensor(indices_obj, "indices", false, "int64");
+    require_same_device(weight, indices, "embedding");
 
-    py::array_t<float> output(lhs_info.shape);
-    wgkernel::cpu::add(
-        static_cast<const float*>(lhs_info.ptr),
-        static_cast<const float*>(rhs_info.ptr),
-        static_cast<float*>(output.request().ptr),
-        static_cast<std::int64_t>(lhs_info.size));
-    return output;
-}
+    const std::int64_t num_embeddings = weight.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t embedding_dim = weight.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t num_indices = tensor_numel(indices);
 
-py::array_t<float> py_embedding(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& weight,
-    const py::array_t<std::int64_t, py::array::c_style | py::array::forcecast>& indices) {
-    const py::buffer_info weight_info = require_float32_ndim(weight, "weight", 2);
-    const py::buffer_info indices_info = require_int64_array(indices, "indices");
+    std::vector<std::int64_t> out_shape = tensor_shape(indices);
+    out_shape.push_back(embedding_dim);
+    py::object output = make_empty_tensor(out_shape, weight.attr("device"), "float32");
 
-    const auto num_embeddings = static_cast<std::int64_t>(weight_info.shape[0]);
-    const auto embedding_dim = static_cast<std::int64_t>(weight_info.shape[1]);
-    const auto num_indices = static_cast<std::int64_t>(indices_info.size);
-
-    std::vector<py::ssize_t> output_shape;
-    output_shape.reserve(static_cast<std::size_t>(indices_info.ndim) + 1);
-    for (int dim = 0; dim < indices_info.ndim; ++dim) {
-        output_shape.push_back(indices_info.shape[dim]);
-    }
-    output_shape.push_back(weight_info.shape[1]);
-
-    py::array_t<float> output(output_shape);
     wgkernel::cpu::embedding(
-        static_cast<const float*>(weight_info.ptr),
-        static_cast<const std::int64_t*>(indices_info.ptr),
-        static_cast<float*>(output.request().ptr),
+        tensor_data_ptr<float>(weight),
+        tensor_data_ptr<std::int64_t>(indices),
+        tensor_data_ptr<float>(output),
         num_indices,
         num_embeddings,
         embedding_dim);
     return output;
 }
 
-py::array_t<float> py_sgemm(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& lhs,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& rhs) {
-    const py::buffer_info lhs_info = require_float32_ndim(lhs, "lhs", 2);
-    const py::buffer_info rhs_info = require_float32_ndim(rhs, "rhs", 2);
-
-    const auto m = static_cast<std::int64_t>(lhs_info.shape[0]);
-    const auto k = static_cast<std::int64_t>(lhs_info.shape[1]);
-    const auto rhs_k = static_cast<std::int64_t>(rhs_info.shape[0]);
-    const auto n = static_cast<std::int64_t>(rhs_info.shape[1]);
-
-    if (k != rhs_k) {
-        throw std::runtime_error("lhs.shape[1] must equal rhs.shape[0]");
+py::object py_slice_1d(
+    const py::object& input_obj,
+    const std::int64_t start,
+    const std::int64_t step,
+    const std::int64_t output_numel) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32", 1);
+    if (step == 0 || output_numel <= 0) {
+        throw std::invalid_argument("slice_1d requires step != 0 and output_numel > 0");
     }
 
-    py::array_t<float> output({m, n});
-    wgkernel::cpu::sgemm(
-        static_cast<const float*>(lhs_info.ptr),
-        static_cast<const float*>(rhs_info.ptr),
-        static_cast<float*>(output.request().ptr),
-        m,
-        n,
-        k);
+    py::object output = make_empty_tensor({output_numel}, input.attr("device"), "float32");
+    wgkernel::cpu::slice_1d(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(output),
+        tensor_numel(input),
+        start,
+        step,
+        output_numel);
     return output;
 }
 
-py::array_t<float> py_batchnorm2d_inference_nchw(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& input,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& scale,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& bias,
-    int n,
-    int c,
-    int h,
-    int w) {
-    const py::buffer_info input_info = require_float32_ndim(input, "input", 4);
-    const py::buffer_info scale_info = require_float32_ndim(scale, "scale", 1);
-    const py::buffer_info bias_info = require_float32_ndim(bias, "bias", 1);
+py::object py_gather_1d(const py::object& input_obj, const py::object& indices_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32", 1);
+    const py::object indices = require_tensor(indices_obj, "indices", false, "int64", 1);
+    require_same_device(input, indices, "gather_1d");
 
-    const int inferred_n = static_cast<int>(input_info.shape[0]);
-    const int inferred_c = static_cast<int>(input_info.shape[1]);
-    const int inferred_h = static_cast<int>(input_info.shape[2]);
-    const int inferred_w = static_cast<int>(input_info.shape[3]);
+    const std::int64_t output_numel = tensor_numel(indices);
+    py::object output = make_empty_tensor({output_numel}, input.attr("device"), "float32");
+    wgkernel::cpu::gather_1d(
+        tensor_data_ptr<float>(input),
+        tensor_numel(input),
+        tensor_data_ptr<std::int64_t>(indices),
+        tensor_data_ptr<float>(output),
+        output_numel);
+    return output;
+}
 
-    if (n < 0) {
-        n = inferred_n;
-    }
-    if (c < 0) {
-        c = inferred_c;
-    }
-    if (h < 0) {
-        h = inferred_h;
-    }
-    if (w < 0) {
-        w = inferred_w;
-    }
-    if (n != inferred_n || c != inferred_c || h != inferred_h || w != inferred_w) {
-        throw std::runtime_error("explicit n, c, h, w must match input shape");
-    }
-    if (scale_info.shape[0] != c || bias_info.shape[0] != c) {
-        throw std::runtime_error("scale and bias length must equal input channels");
+std::tuple<py::object, py::object> py_topk_1d(const py::object& input_obj, const int k) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32", 1);
+    const std::int64_t numel = tensor_numel(input);
+    if (k <= 0 || k > numel) {
+        throw std::invalid_argument("topk_1d requires 0 < k <= input.numel()");
     }
 
-    py::array_t<float> output({n, c, h, w});
-    wgkernel::cpu::batchnorm2d_inference_nchw(
-        static_cast<const float*>(input_info.ptr),
-        static_cast<const float*>(scale_info.ptr),
-        static_cast<const float*>(bias_info.ptr),
-        static_cast<float*>(output.request().ptr),
+    py::object values = make_empty_tensor({k}, input.attr("device"), "float32");
+    py::object indices = make_empty_tensor({k}, input.attr("device"), "int64");
+    wgkernel::cpu::topk_1d(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(values),
+        tensor_data_ptr<std::int64_t>(indices),
+        numel,
+        k);
+    return std::make_tuple(values, indices);
+}
+
+std::tuple<py::object, py::object> py_sort_1d(const py::object& input_obj, const bool descending) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32", 1);
+    const std::int64_t numel = tensor_numel(input);
+
+    py::object values = make_empty_tensor({numel}, input.attr("device"), "float32");
+    py::object indices = make_empty_tensor({numel}, input.attr("device"), "int64");
+    wgkernel::cpu::sort_1d(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(values),
+        tensor_data_ptr<std::int64_t>(indices),
+        numel,
+        descending);
+    return std::make_tuple(values, indices);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Layout
+// ─────────────────────────────────────────────────────────────────────────────
+
+py::object py_concat_nchw_axis1(const py::object& a_obj, const py::object& b_obj) {
+    const py::object a = require_tensor(a_obj, "a", false, "float32", 4);
+    const py::object b = require_tensor(b_obj, "b", false, "float32", 4);
+    require_same_device(a, b, "concat_nchw_axis1");
+
+    const int n = a.attr("size")(0).cast<int>();
+    const int c_a = a.attr("size")(1).cast<int>();
+    const int h = a.attr("size")(2).cast<int>();
+    const int w = a.attr("size")(3).cast<int>();
+
+    if (b.attr("size")(0).cast<int>() != n || b.attr("size")(2).cast<int>() != h ||
+        b.attr("size")(3).cast<int>() != w) {
+        throw std::invalid_argument("concat_nchw_axis1 requires matching n, h, w dimensions");
+    }
+    const int c_b = b.attr("size")(1).cast<int>();
+
+    py::object output = make_empty_tensor({n, c_a + c_b, h, w}, a.attr("device"), "float32");
+    wgkernel::cpu::concat_nchw_axis1(
+        tensor_data_ptr<float>(a),
+        tensor_data_ptr<float>(b),
+        tensor_data_ptr<float>(output),
+        n,
+        c_a,
+        c_b,
+        h,
+        w);
+    return output;
+}
+
+py::object py_permute_nchw_to_nhwc(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32", 4);
+    const int n = input.attr("size")(0).cast<int>();
+    const int c = input.attr("size")(1).cast<int>();
+    const int h = input.attr("size")(2).cast<int>();
+    const int w = input.attr("size")(3).cast<int>();
+
+    py::object output = make_empty_tensor({n, h, w, c}, input.attr("device"), "float32");
+    wgkernel::cpu::permute_nchw_to_nhwc(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(output),
         n,
         c,
         h,
@@ -211,65 +223,88 @@ py::array_t<float> py_batchnorm2d_inference_nchw(
     return output;
 }
 
-py::array_t<float> py_rmsnorm(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& input,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& weight,
+py::object py_permute_nhwc_to_nchw(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32", 4);
+    const int n = input.attr("size")(0).cast<int>();
+    const int h = input.attr("size")(1).cast<int>();
+    const int w = input.attr("size")(2).cast<int>();
+    const int c = input.attr("size")(3).cast<int>();
+
+    py::object output = make_empty_tensor({n, c, h, w}, input.attr("device"), "float32");
+    wgkernel::cpu::permute_nhwc_to_nchw(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(output),
+        n,
+        c,
+        h,
+        w);
+    return output;
+}
+
+py::object py_copy_1d(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", false, "float32");
+    py::object output = make_empty_like(input);
+    wgkernel::cpu::copy_1d(tensor_data_ptr<float>(input), tensor_data_ptr<float>(output), tensor_numel(input));
+    return output;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Norm / Pooling / Convolution / GEMM / Attention
+// ─────────────────────────────────────────────────────────────────────────────
+
+py::object py_batchnorm2d_inference_nchw(
+    const py::object& input_obj,
+    const py::object& scale_obj,
+    const py::object& bias_obj) {
+    const BatchNormParams p = validate_batchnorm(input_obj, scale_obj, bias_obj, false);
+    py::object output = make_empty_like(p.input);
+    wgkernel::cpu::batchnorm2d_inference_nchw(
+        tensor_data_ptr<float>(p.input),
+        tensor_data_ptr<float>(p.scale),
+        tensor_data_ptr<float>(p.bias),
+        tensor_data_ptr<float>(output),
+        p.n,
+        p.c,
+        p.h,
+        p.w);
+    return output;
+}
+
+py::object py_rmsnorm(
+    const py::object& input_obj,
+    const py::object& weight_obj,
     const float eps) {
-    const py::array_t<float> values = require_float32_array(input);
-    const py::buffer_info input_info = values.request();
-    const py::buffer_info weight_info = require_float32_ndim(weight, "weight", 1);
-
-    const auto hidden_size = static_cast<std::int64_t>(input_info.shape[input_info.ndim - 1]);
-    if (weight_info.shape[0] != hidden_size) {
-        throw std::runtime_error("weight length must equal input.shape[-1]");
-    }
-    const auto outer_size = static_cast<std::int64_t>(input_info.size) / hidden_size;
-
-    py::array_t<float> output(input_info.shape);
+    const RmsNormParams p = validate_rmsnorm(input_obj, weight_obj, eps, false);
+    py::object output = make_empty_like(p.input);
     wgkernel::cpu::rmsnorm(
-        static_cast<const float*>(input_info.ptr),
-        static_cast<const float*>(weight_info.ptr),
-        static_cast<float*>(output.request().ptr),
-        outer_size,
-        hidden_size,
+        tensor_data_ptr<float>(p.input),
+        tensor_data_ptr<float>(p.weight),
+        tensor_data_ptr<float>(output),
+        p.outer_size,
+        p.hidden_size,
         eps);
     return output;
 }
 
-py::array_t<float> py_maxpool2d_nchw(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& input,
+py::object py_maxpool2d_nchw(
+    const py::object& input_obj,
     const int k_h,
     const int k_w,
     const int stride_h,
     const int stride_w,
     const int pad_h,
     const int pad_w) {
-    const py::buffer_info input_info = require_float32_ndim(input, "input", 4);
-    const auto n = static_cast<std::int64_t>(input_info.shape[0]);
-    const auto c = static_cast<std::int64_t>(input_info.shape[1]);
-    const auto h_in = static_cast<std::int64_t>(input_info.shape[2]);
-    const auto w_in = static_cast<std::int64_t>(input_info.shape[3]);
-
-    if (k_h <= 0 || k_w <= 0 || stride_h <= 0 || stride_w <= 0) {
-        throw std::runtime_error("kernel size and stride must be positive");
-    }
-
-    const std::int64_t h_out = (h_in + 2 * pad_h - k_h) / stride_h + 1;
-    const std::int64_t w_out = (w_in + 2 * pad_w - k_w) / stride_w + 1;
-    if (h_out <= 0 || w_out <= 0) {
-        throw std::runtime_error("maxpool output shape must be positive");
-    }
-
-    py::array_t<float> output({n, c, h_out, w_out});
+    const MaxPool2dParams p = validate_maxpool2d(input_obj, k_h, k_w, stride_h, stride_w, pad_h, pad_w, false);
+    py::object output = make_empty_tensor({p.n, p.c, p.h_out, p.w_out}, p.input.attr("device"), "float32");
     wgkernel::cpu::maxpool2d_nchw(
-        static_cast<const float*>(input_info.ptr),
-        static_cast<float*>(output.request().ptr),
-        n,
-        c,
-        h_in,
-        w_in,
-        h_out,
-        w_out,
+        tensor_data_ptr<float>(p.input),
+        tensor_data_ptr<float>(output),
+        p.n,
+        p.c,
+        p.h_in,
+        p.w_in,
+        p.h_out,
+        p.w_out,
         k_h,
         k_w,
         stride_h,
@@ -279,140 +314,41 @@ py::array_t<float> py_maxpool2d_nchw(
     return output;
 }
 
-float py_reduce_sum(const py::array_t<float, py::array::c_style | py::array::forcecast>& input) {
-    const py::array_t<float> values = require_float32_array(input);
-    const py::buffer_info info = values.request();
-    return wgkernel::cpu::reduce_sum(static_cast<const float*>(info.ptr), static_cast<std::int64_t>(info.size));
-}
-
-float py_reduce_max(const py::array_t<float, py::array::c_style | py::array::forcecast>& input) {
-    const py::array_t<float> values = require_float32_array(input);
-    const py::buffer_info info = values.request();
-    return wgkernel::cpu::reduce_max(static_cast<const float*>(info.ptr), static_cast<std::int64_t>(info.size));
-}
-
-std::int64_t py_reduce_argmax(const py::array_t<float, py::array::c_style | py::array::forcecast>& input) {
-    const py::array_t<float> values = require_float32_array(input);
-    const py::buffer_info info = values.request();
-    return wgkernel::cpu::reduce_argmax(static_cast<const float*>(info.ptr), static_cast<std::int64_t>(info.size));
-}
-
-py::array_t<float> py_softmax(const py::array_t<float, py::array::c_style | py::array::forcecast>& input) {
-    const py::array_t<float> values = require_float32_array(input);
-    const py::buffer_info info = values.request();
-    py::array_t<float> output(info.shape);
-    wgkernel::cpu::softmax(
-        static_cast<const float*>(info.ptr),
-        static_cast<float*>(output.request().ptr),
-        static_cast<std::int64_t>(info.size));
-    return output;
-}
-
-py::array_t<float> py_self_attention(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& query,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& key,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& value,
-    const bool causal) {
-    const py::buffer_info q_info = require_float32_ndim(query, "query", 3);
-    const py::buffer_info k_info = require_float32_ndim(key, "key", 3);
-    const py::buffer_info v_info = require_float32_ndim(value, "value", 3);
-
-    const auto batch = static_cast<std::int64_t>(q_info.shape[0]);
-    const auto query_length = static_cast<std::int64_t>(q_info.shape[1]);
-    const auto head_dim = static_cast<std::int64_t>(q_info.shape[2]);
-    const auto key_value_length = static_cast<std::int64_t>(k_info.shape[1]);
-    const auto value_dim = static_cast<std::int64_t>(v_info.shape[2]);
-
-    if (k_info.shape[0] != q_info.shape[0] || v_info.shape[0] != q_info.shape[0]) {
-        throw std::runtime_error("query, key and value must have the same batch size");
-    }
-    if (k_info.shape[2] != q_info.shape[2]) {
-        throw std::runtime_error("query and key must have the same head_dim");
-    }
-    if (v_info.shape[1] != k_info.shape[1]) {
-        throw std::runtime_error("value length must match key length");
-    }
-
-    py::array_t<float> output({batch, query_length, value_dim});
-    wgkernel::cpu::self_attention(
-        static_cast<const float*>(q_info.ptr),
-        static_cast<const float*>(k_info.ptr),
-        static_cast<const float*>(v_info.ptr),
-        static_cast<float*>(output.request().ptr),
-        batch,
-        query_length,
-        key_value_length,
-        head_dim,
-        value_dim,
-        causal);
-    return output;
-}
-
-py::array_t<float> py_conv2d_nchw(
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& input,
-    const py::array_t<float, py::array::c_style | py::array::forcecast>& weight,
-    const py::object& bias,
+py::object py_conv2d_nchw(
+    const py::object& input_obj,
+    const py::object& weight_obj,
+    const py::object& bias_obj,
     const int stride_h,
     const int stride_w,
     const int pad_h,
     const int pad_w,
     const int dilation_h,
     const int dilation_w,
-    const int groups) {
-    const py::buffer_info input_info = require_float32_ndim(input, "input", 4);
-    const py::buffer_info weight_info = require_float32_ndim(weight, "weight", 4);
-
-    const auto n = static_cast<int>(input_info.shape[0]);
-    const auto c_in = static_cast<int>(input_info.shape[1]);
-    const auto h_in = static_cast<int>(input_info.shape[2]);
-    const auto w_in = static_cast<int>(input_info.shape[3]);
-    const auto c_out = static_cast<int>(weight_info.shape[0]);
-    const auto c_in_per_group = static_cast<int>(weight_info.shape[1]);
-    const auto k_h = static_cast<int>(weight_info.shape[2]);
-    const auto k_w = static_cast<int>(weight_info.shape[3]);
-
-    if (stride_h <= 0 || stride_w <= 0 || dilation_h <= 0 || dilation_w <= 0 || groups <= 0) {
-        throw std::runtime_error("stride, dilation and groups must be positive");
-    }
-    if (c_in % groups != 0 || c_out % groups != 0) {
-        throw std::runtime_error("input channels and output channels must be divisible by groups");
-    }
-    if (c_in_per_group != c_in / groups) {
-        throw std::runtime_error("weight.shape[1] must equal input channels / groups");
+    const int groups,
+    const std::string& algo) {
+    if (algo != "naive") {
+        throw std::invalid_argument("Unsupported conv2d_nchw algo on CPU backend: " + algo);
     }
 
-    const int h_out = (h_in + 2 * pad_h - dilation_h * (k_h - 1) - 1) / stride_h + 1;
-    const int w_out = (w_in + 2 * pad_w - dilation_w * (k_w - 1) - 1) / stride_w + 1;
-    if (h_out <= 0 || w_out <= 0) {
-        throw std::runtime_error("conv2d output shape must be positive");
-    }
+    const Conv2dParams p = validate_conv2d(
+        input_obj, weight_obj, bias_obj, stride_h, stride_w, pad_h, pad_w, dilation_h, dilation_w, groups, false);
+    py::object output = make_empty_tensor({p.n, p.c_out, p.h_out, p.w_out}, p.input.attr("device"), "float32");
 
-    const float* bias_ptr = nullptr;
-    py::array_t<float, py::array::c_style | py::array::forcecast> bias_array;
-    if (!bias.is_none()) {
-        bias_array = bias.cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
-        const py::buffer_info bias_info = require_float32_ndim(bias_array, "bias", 1);
-        if (bias_info.shape[0] != c_out) {
-            throw std::runtime_error("bias length must equal output channels");
-        }
-        bias_ptr = static_cast<const float*>(bias_info.ptr);
-    }
-
-    py::array_t<float> output({n, c_out, h_out, w_out});
+    const float* bias_ptr = p.bias.is_none() ? nullptr : tensor_data_ptr<float>(p.bias);
     wgkernel::cpu::conv2d_nchw(
-        static_cast<const float*>(input_info.ptr),
-        static_cast<const float*>(weight_info.ptr),
+        tensor_data_ptr<float>(p.input),
+        tensor_data_ptr<float>(p.weight),
         bias_ptr,
-        static_cast<float*>(output.request().ptr),
-        n,
-        c_in,
-        h_in,
-        w_in,
-        c_out,
-        k_h,
-        k_w,
-        h_out,
-        w_out,
+        tensor_data_ptr<float>(output),
+        p.n,
+        p.c_in,
+        p.h_in,
+        p.w_in,
+        p.c_out,
+        p.k_h,
+        p.k_w,
+        p.h_out,
+        p.w_out,
         stride_h,
         stride_w,
         pad_h,
@@ -423,34 +359,228 @@ py::array_t<float> py_conv2d_nchw(
     return output;
 }
 
+py::object py_sgemm(const py::object& lhs_obj, const py::object& rhs_obj) {
+    const py::object lhs = require_tensor(lhs_obj, "lhs", false, "float32", 2);
+    const py::object rhs = require_tensor(rhs_obj, "rhs", false, "float32", 2);
+    require_same_device(lhs, rhs, "sgemm");
+
+    const std::int64_t m = lhs.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t k = lhs.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t rhs_k = rhs.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t n = rhs.attr("size")(1).cast<std::int64_t>();
+    if (k != rhs_k) {
+        throw std::invalid_argument("sgemm: lhs.shape[1] must equal rhs.shape[0]");
+    }
+
+    py::object output = make_empty_tensor({m, n}, lhs.attr("device"), "float32");
+    wgkernel::cpu::sgemm(
+        tensor_data_ptr<float>(lhs),
+        tensor_data_ptr<float>(rhs),
+        tensor_data_ptr<float>(output),
+        m,
+        n,
+        k);
+    return output;
+}
+
+py::object py_self_attention(
+    const py::object& query_obj,
+    const py::object& key_obj,
+    const py::object& value_obj,
+    const bool causal) {
+    const py::object query = require_tensor(query_obj, "query", false, "float32", 3);
+    const py::object key = require_tensor(key_obj, "key", false, "float32", 3);
+    const py::object value = require_tensor(value_obj, "value", false, "float32", 3);
+    require_same_device(query, key, "self_attention");
+    require_same_device(query, value, "self_attention");
+
+    const std::int64_t batch = query.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t query_length = query.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t head_dim = query.attr("size")(2).cast<std::int64_t>();
+    const std::int64_t key_value_length = key.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t value_dim = value.attr("size")(2).cast<std::int64_t>();
+
+    if (key.attr("size")(0).cast<std::int64_t>() != batch ||
+        value.attr("size")(0).cast<std::int64_t>() != batch) {
+        throw std::invalid_argument("self_attention: query, key and value must have the same batch size");
+    }
+    if (key.attr("size")(2).cast<std::int64_t>() != head_dim) {
+        throw std::invalid_argument("self_attention: query and key must have the same head_dim");
+    }
+    if (value.attr("size")(1).cast<std::int64_t>() != key_value_length) {
+        throw std::invalid_argument("self_attention: value length must match key length");
+    }
+
+    py::object output = make_empty_tensor({batch, query_length, value_dim}, query.attr("device"), "float32");
+    wgkernel::cpu::self_attention(
+        tensor_data_ptr<float>(query),
+        tensor_data_ptr<float>(key),
+        tensor_data_ptr<float>(value),
+        tensor_data_ptr<float>(output),
+        batch,
+        query_length,
+        key_value_length,
+        head_dim,
+        value_dim,
+        causal);
+    return output;
+}
+
+std::vector<std::string> supported_ops() {
+    return {
+        "silu",
+        "sigmoid",
+        "exp",
+        "add",
+        "sub",
+        "mul",
+        "reduce_sum",
+        "reduce_max",
+        "reduce_argmax",
+        "softmax",
+        "embedding",
+        "slice_1d",
+        "gather_1d",
+        "topk_1d",
+        "sort_1d",
+        "concat_nchw_axis1",
+        "permute_nchw_to_nhwc",
+        "permute_nhwc_to_nchw",
+        "copy_1d",
+        "batchnorm2d_inference_nchw",
+        "rmsnorm",
+        "maxpool2d_nchw",
+        "conv2d_nchw",
+        "sgemm",
+        "self_attention",
+    };
+}
+
+}  // namespace
+
 PYBIND11_MODULE(wgkernel_cpu, m) {
     m.doc() = "wGKernels CPU baseline operator library";
+    m.attr("__backend__") = "cpu";
+    m.def("supported_ops", &supported_ops, "Return list of operators exported by wgkernel_cpu");
 
-    m.def("silu", &py_silu, py::return_value_policy::move, "SiLU activation over a float32 array");
-    m.def("sigmoid", &py_sigmoid, py::return_value_policy::move, "Sigmoid activation over a float32 array");
-    m.def("exp", &py_exp, py::return_value_policy::move, "Exp activation over a float32 array");
-    m.def("add", &py_add, py::arg("lhs"), py::arg("rhs"), py::return_value_policy::move,
-          "Elementwise add over same-shape float32 arrays");
-    m.def("embedding", &py_embedding, py::arg("weight"), py::arg("indices"), py::return_value_policy::move,
-          "Embedding lookup over float32 weights and int64 indices");
-    m.def("sgemm", &py_sgemm, py::arg("lhs"), py::arg("rhs"), py::return_value_policy::move,
-          "Naive row-major float32 matrix multiply: lhs[M,K] @ rhs[K,N]");
-    m.def("batchnorm2d_inference_nchw", &py_batchnorm2d_inference_nchw, py::arg("input"), py::arg("scale"), py::arg("bias"),
-          py::arg("n") = -1, py::arg("c") = -1, py::arg("h") = -1, py::arg("w") = -1, py::return_value_policy::move,
-          "BatchNorm2d inference over NCHW float32 arrays using folded scale and bias");
-    m.def("rmsnorm", &py_rmsnorm, py::arg("input"), py::arg("weight"), py::arg("eps") = 1.0e-6F,
-          py::return_value_policy::move, "RMSNorm over the last dimension of a float32 array");
-    m.def("maxpool2d_nchw", &py_maxpool2d_nchw, py::arg("input"), py::arg("k_h"), py::arg("k_w"), py::arg("stride_h") = 1,
-          py::arg("stride_w") = 1, py::arg("pad_h") = 0, py::arg("pad_w") = 0, py::return_value_policy::move,
-          "MaxPool2d over NCHW float32 arrays");
-    m.def("reduce_sum", &py_reduce_sum, py::arg("input"), py::return_value_policy::move, "Reduce sum over a float32 array");
-    m.def("reduce_max", &py_reduce_max, py::arg("input"), py::return_value_policy::move, "Reduce max over a float32 array");
-    m.def("reduce_argmax", &py_reduce_argmax, py::arg("input"), py::return_value_policy::move, "Reduce argmax over a float32 array");
-    m.def("softmax", &py_softmax, py::arg("input"), py::return_value_policy::move, "Softmax over a float32 array");
-    m.def("self_attention", &py_self_attention, py::arg("query"), py::arg("key"), py::arg("value"), py::arg("causal") = false,
-          py::return_value_policy::move, "Scaled dot-product attention over float32 arrays");
-    m.def("conv2d_nchw", &py_conv2d_nchw, py::arg("input"), py::arg("weight"), py::arg("bias") = py::none(),
-          py::arg("stride_h") = 1, py::arg("stride_w") = 1, py::arg("pad_h") = 0, py::arg("pad_w") = 0,
-          py::arg("dilation_h") = 1, py::arg("dilation_w") = 1, py::arg("groups") = 1, py::return_value_policy::move,
-          "Naive NCHW conv2d over float32 arrays");
+    // Activation
+    m.def("silu", &run_unary<wgkernel::cpu::silu>, "input"_a, "SiLU activation over a CPU float32 tensor");
+    m.def("sigmoid", &run_unary<wgkernel::cpu::sigmoid>, "input"_a, "Sigmoid activation over a CPU float32 tensor");
+    m.def("exp", &run_unary<wgkernel::cpu::exp>, "input"_a, "Elementwise exp over a CPU float32 tensor");
+
+    // Elementwise
+    m.def(
+        "add",
+        [](const py::object& lhs, const py::object& rhs) {
+            return run_binary<wgkernel::cpu::add>(lhs, rhs, "add");
+        },
+        "lhs"_a,
+        "rhs"_a,
+        "Elementwise add over same-shape CPU float32 tensors");
+    m.def(
+        "sub",
+        [](const py::object& lhs, const py::object& rhs) {
+            return run_binary<wgkernel::cpu::sub>(lhs, rhs, "sub");
+        },
+        "lhs"_a,
+        "rhs"_a,
+        "Elementwise sub over same-shape CPU float32 tensors");
+    m.def(
+        "mul",
+        [](const py::object& lhs, const py::object& rhs) {
+            return run_binary<wgkernel::cpu::mul>(lhs, rhs, "mul");
+        },
+        "lhs"_a,
+        "rhs"_a,
+        "Elementwise mul over same-shape CPU float32 tensors");
+
+    // Reduce
+    m.def("reduce_sum", &py_reduce_sum, "input"_a, "Reduce sum over a CPU float32 tensor");
+    m.def("reduce_max", &py_reduce_max, "input"_a, "Reduce max over a CPU float32 tensor");
+    m.def("reduce_argmax", &py_reduce_argmax, "input"_a, "Reduce argmax over a CPU float32 tensor");
+    m.def("softmax", &py_softmax, "input"_a, "1D Softmax over a CPU float32 tensor");
+
+    // Embedding / Indexing
+    m.def("embedding", &py_embedding, "weight"_a, "indices"_a, "Embedding lookup over CPU tensors");
+    m.def(
+        "slice_1d",
+        &py_slice_1d,
+        "input"_a,
+        "start"_a,
+        "step"_a,
+        "output_numel"_a,
+        "1D slice over a CPU float32 tensor");
+    m.def("gather_1d", &py_gather_1d, "input"_a, "indices"_a, "1D gather over CPU tensors");
+    m.def("topk_1d", &py_topk_1d, "input"_a, "k"_a, "1D topk over a CPU float32 tensor");
+    m.def("sort_1d", &py_sort_1d, "input"_a, "descending"_a = false, "1D sort over a CPU float32 tensor");
+
+    // Layout
+    m.def(
+        "concat_nchw_axis1",
+        &py_concat_nchw_axis1,
+        "a"_a,
+        "b"_a,
+        "Concat NCHW CPU tensors along channel axis");
+    m.def(
+        "permute_nchw_to_nhwc",
+        &py_permute_nchw_to_nhwc,
+        "input"_a,
+        "Permute CPU tensor from NCHW to NHWC");
+    m.def(
+        "permute_nhwc_to_nchw",
+        &py_permute_nhwc_to_nchw,
+        "input"_a,
+        "Permute CPU tensor from NHWC to NCHW");
+    m.def("copy_1d", &py_copy_1d, "input"_a, "Copy CPU float32 tensor");
+
+    // Norm / Pooling / Convolution / GEMM / Attention
+    m.def(
+        "batchnorm2d_inference_nchw",
+        &py_batchnorm2d_inference_nchw,
+        "input"_a,
+        "scale"_a,
+        "bias"_a,
+        "BatchNorm2d inference over NCHW CPU float32 tensors");
+    m.def(
+        "rmsnorm",
+        &py_rmsnorm,
+        "input"_a,
+        "weight"_a,
+        "eps"_a = 1.0e-6F,
+        "RMSNorm over the last dimension of a CPU float32 tensor");
+    m.def(
+        "maxpool2d_nchw",
+        &py_maxpool2d_nchw,
+        "input"_a,
+        "k_h"_a,
+        "k_w"_a,
+        "stride_h"_a = 1,
+        "stride_w"_a = 1,
+        "pad_h"_a = 0,
+        "pad_w"_a = 0,
+        "MaxPool2d over NCHW CPU float32 tensors");
+    m.def(
+        "conv2d_nchw",
+        &py_conv2d_nchw,
+        "input"_a,
+        "weight"_a,
+        "bias"_a = py::none(),
+        "stride_h"_a = 1,
+        "stride_w"_a = 1,
+        "pad_h"_a = 0,
+        "pad_w"_a = 0,
+        "dilation_h"_a = 1,
+        "dilation_w"_a = 1,
+        "groups"_a = 1,
+        "algo"_a = "naive",
+        "Conv2d NCHW over CPU float32 tensors");
+    m.def("sgemm", &py_sgemm, "lhs"_a, "rhs"_a, "Row-major float32 matrix multiply: lhs[M,K] @ rhs[K,N]");
+    m.def(
+        "self_attention",
+        &py_self_attention,
+        "query"_a,
+        "key"_a,
+        "value"_a,
+        "causal"_a = false,
+        "Scaled dot-product attention over CPU float32 tensors");
 }
