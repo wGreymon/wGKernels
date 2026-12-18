@@ -1,14 +1,14 @@
 #include "cuda/reduce.hpp"
 
-#include "reduce_utils.cuh"
+#include "wgkernel/cuda/reduce_utils.cuh"
 
-#include <cfloat>
+#include <cmath>
 #include <cstdint>
 
 namespace wgkernel::cuda {
 namespace {
 
-constexpr float kNegativeInfinity = -FLT_MAX;
+constexpr float kNegativeInfinity = -INFINITY;
 constexpr std::int64_t kInvalidIndex = 0x7fffffffffffffffLL;
 
 struct ArgMaxPair {

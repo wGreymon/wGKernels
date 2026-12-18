@@ -7,8 +7,6 @@ function(wgkernel_configure_cuda)
         set(CMAKE_CUDA_ARCHITECTURES native CACHE STRING "CUDA architectures to build for" FORCE)
     endif()
 
-    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
-
     message(STATUS "Using CUDA toolkit version: ${CUDAToolkit_VERSION}")
     message(STATUS "Using CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
 endfunction()

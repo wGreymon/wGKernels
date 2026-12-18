@@ -1,6 +1,6 @@
 #include "cuda/reduce.hpp"
 
-#include "reduce_utils.cuh"
+#include "wgkernel/cuda/reduce_utils.cuh"
 
 namespace wgkernel::cuda {
 namespace {

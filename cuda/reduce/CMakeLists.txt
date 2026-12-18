@@ -1,6 +1,7 @@
 add_library(wgkernel_cuda_reduce STATIC
     src/argmax.cu
     src/max.cu
+    src/softmax.cu
     src/sum.cu
 )
 

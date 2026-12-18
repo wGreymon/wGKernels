@@ -14,6 +14,7 @@
 #include <cuda_runtime.h>
 
 #include <cstddef>
+#include <cstdint>
 
 #include "conv2d_internal.cuh"
 
@@ -49,46 +50,47 @@ __global__ void conv2d_nchw_direct_tiled_kernel(
     extern __shared__ float patch[];  // 单个通道的 sh_h * sh_w 输入 halo
 
     // 解码 block -> (batch, oc, 输出 tile 起点)。
-    const int tile_id = blockIdx.x;
-    const int tiles_per_col = (h_out + kTile - 1) / kTile;
-    const int tiles_per_image = tiles_per_row * tiles_per_col;
+    const std::int64_t tile_id = blockIdx.x;
+    const std::int64_t tiles_per_col = (h_out + kTile - 1) / kTile;
+    const std::int64_t tiles_per_image = static_cast<std::int64_t>(tiles_per_row) * tiles_per_col;
 
-    int tmp = tile_id;
-    const int tile_index = tmp % tiles_per_image;
+    std::int64_t tmp = tile_id;
+    const std::int64_t tile_index = tmp % tiles_per_image;
     tmp /= tiles_per_image;
-    const int oc = tmp % c_out;
-    const int batch = tmp / c_out;
+    const std::int64_t oc = tmp % c_out;
+    const std::int64_t batch = tmp / c_out;
 
-    const int tile_row = tile_index / tiles_per_row;
-    const int tile_col = tile_index % tiles_per_row;
+    const int tile_row = static_cast<int>(tile_index / tiles_per_row);
+    const int tile_col = static_cast<int>(tile_index % tiles_per_row);
     const int oh0 = tile_row * kTile;
     const int ow0 = tile_col * kTile;
 
     const int oh = oh0 + threadIdx.y;
     const int ow = ow0 + threadIdx.x;
 
-    const int group = oc / out_channels_per_group;
-    const int ic_begin = group * in_channels_per_group;
+    const std::int64_t group = oc / out_channels_per_group;
+    const std::int64_t ic_begin = group * in_channels_per_group;
 
     // 当前输出 tile 覆盖的输入区域左上角坐标。
-    const int base_ih = oh0 * stride_h - pad_h;
-    const int base_iw = ow0 * stride_w - pad_w;
+    const std::int64_t base_ih = static_cast<std::int64_t>(oh0) * stride_h - pad_h;
+    const std::int64_t base_iw = static_cast<std::int64_t>(ow0) * stride_w - pad_w;
 
     float acc = bias == nullptr ? 0.0f : bias[oc];
 
-    for (int icg = 0; icg < in_channels_per_group; ++icg) {
-        const int ic = ic_begin + icg;
+    for (std::int64_t icg = 0; icg < in_channels_per_group; ++icg) {
+        const std::int64_t ic = ic_begin + icg;
 
         // 协作地把当前通道的输入 halo 暂存到 shared memory。
         for (int idx = threadIdx.y * blockDim.x + threadIdx.x; idx < sh_h * sh_w;
              idx += blockDim.x * blockDim.y) {
             const int sr = idx / sh_w;
             const int sc = idx % sh_w;
-            const int ih = base_ih + sr;
-            const int iw = base_iw + sc;
+            const std::int64_t ih = base_ih + sr;
+            const std::int64_t iw = base_iw + sc;
             float value = 0.0f;
             if (ih >= 0 && ih < h_in && iw >= 0 && iw < w_in) {
-                value = input[((batch * c_in + ic) * h_in + ih) * w_in + iw];
+                const std::int64_t input_index = ((batch * c_in + ic) * h_in + ih) * w_in + iw;
+                value = input[input_index];
             }
             patch[idx] = value;
         }
@@ -102,7 +104,7 @@ __global__ void conv2d_nchw_direct_tiled_kernel(
                 const int sr = sr0 + kh * dilation_h;
                 for (int kw = 0; kw < k_w; ++kw) {
                     const int sc = sc0 + kw * dilation_w;
-                    const int weight_index =
+                    const std::int64_t weight_index =
                         ((oc * in_channels_per_group + icg) * k_h + kh) * k_w + kw;
                     acc += patch[sr * sh_w + sc] * weight[weight_index];
                 }
@@ -142,7 +144,7 @@ cudaError_t conv2d_nchw_direct_tiled(
     cudaStream_t stream) {
     if (conv2d_internal::conv2d_args_invalid(
             input, weight, output, n, c_in, h_in, w_in, c_out, k_h, k_w, h_out, w_out,
-            stride_h, stride_w, dilation_h, dilation_w, groups)) {
+            stride_h, stride_w, pad_h, pad_w, dilation_h, dilation_w, groups)) {
         return cudaErrorInvalidValue;
     }
 
@@ -158,6 +160,20 @@ cudaError_t conv2d_nchw_direct_tiled(
     const int sh_h = (kTile - 1) * stride_h + (k_h - 1) * dilation_h + 1;
     const int sh_w = (kTile - 1) * stride_w + (k_w - 1) * dilation_w + 1;
     const std::size_t shared_bytes = sizeof(float) * static_cast<std::size_t>(sh_h) * sh_w;
+
+    int device = 0;
+    cudaError_t status = cudaGetDevice(&device);
+    if (status != cudaSuccess) {
+        return status;
+    }
+    int max_shared_bytes = 0;
+    status = cudaDeviceGetAttribute(&max_shared_bytes, cudaDevAttrMaxSharedMemoryPerBlock, device);
+    if (status != cudaSuccess) {
+        return status;
+    }
+    if (shared_bytes > static_cast<std::size_t>(max_shared_bytes)) {
+        return cudaErrorInvalidValue;
+    }
 
     const dim3 block(kTile, kTile);
     conv2d_nchw_direct_tiled_kernel<<<blocks, block, shared_bytes, stream>>>(

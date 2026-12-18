@@ -1,5 +1,7 @@
 #pragma once
 
+#include "wgkernel/cuda/error_check.hpp"
+
 #include <cuda_runtime.h>
 
 #include <stdexcept>
@@ -9,29 +11,33 @@ namespace wgkernel::cuda {
 class CudaEventTimer {
 public:
     CudaEventTimer() {
-        if (cudaEventCreate(&start_) != cudaSuccess || cudaEventCreate(&stop_) != cudaSuccess) {
-            throw std::runtime_error("Failed to create CUDA events");
+        if (cudaEventCreate(&start_) != cudaSuccess) {
+            throw std::runtime_error("Failed to create CUDA start event");
+        }
+        if (cudaEventCreate(&stop_) != cudaSuccess) {
+            cudaEventDestroy(start_);
+            throw std::runtime_error("Failed to create CUDA stop event");
         }
     }
 
     ~CudaEventTimer() {
-        cudaEventDestroy(start_);
         cudaEventDestroy(stop_);
+        cudaEventDestroy(start_);
     }
 
     CudaEventTimer(const CudaEventTimer&) = delete;
     CudaEventTimer& operator=(const CudaEventTimer&) = delete;
 
     void start(cudaStream_t stream = nullptr) {
-        cudaEventRecord(start_, stream);
+        WGKERNEL_CUDA_CHECK(cudaEventRecord(start_, stream));
     }
 
     float stop(cudaStream_t stream = nullptr) {
-        cudaEventRecord(stop_, stream);
-        cudaEventSynchronize(stop_);
+        WGKERNEL_CUDA_CHECK(cudaEventRecord(stop_, stream));
+        WGKERNEL_CUDA_CHECK(cudaEventSynchronize(stop_));
 
         float elapsed_ms = 0.0f;
-        cudaEventElapsedTime(&elapsed_ms, start_, stop_);
+        WGKERNEL_CUDA_CHECK(cudaEventElapsedTime(&elapsed_ms, start_, stop_));
         return elapsed_ms;
     }
 

@@ -13,6 +13,8 @@
 
 #include <cuda_runtime.h>
 
+#include <cstdint>
+
 #include "conv2d_internal.cuh"
 
 namespace wgkernel::cuda {
@@ -49,15 +51,15 @@ __global__ void conv2d_nchw_implicit_gemm_kernel(
     __shared__ float tile_col[kTile][kTile]; // B tile：gather 得到的输入列
 
     const int bg = blockIdx.z;
-    const int batch = bg / groups;
-    const int group = bg % groups;
-    const int oc_begin = group * out_channels_per_group;
-    const int ic_begin = group * in_channels_per_group;
+    const std::int64_t batch = bg / groups;
+    const std::int64_t group = bg % groups;
+    const std::int64_t oc_begin = group * out_channels_per_group;
+    const std::int64_t ic_begin = group * in_channels_per_group;
 
     const int m = blockIdx.y * kTile + threadIdx.y;  // 局部输出通道（行）
     const int p = blockIdx.x * kTile + threadIdx.x;  // 输出空间位置（列）
 
-    const int oc = oc_begin + m;
+    const std::int64_t oc = oc_begin + m;
     const int ow = p % w_out;
     const int oh = p / w_out;
 
@@ -78,11 +80,12 @@ __global__ void conv2d_nchw_implicit_gemm_kernel(
             int tmp = b_k / k_w;
             const int kh = tmp % k_h;
             const int icg = tmp / k_h;
-            const int ic = ic_begin + icg;
-            const int ih = oh * stride_h - pad_h + kh * dilation_h;
-            const int iw = ow * stride_w - pad_w + kw * dilation_w;
+            const std::int64_t ic = ic_begin + icg;
+            const std::int64_t ih = static_cast<std::int64_t>(oh) * stride_h - pad_h + static_cast<std::int64_t>(kh) * dilation_h;
+            const std::int64_t iw = static_cast<std::int64_t>(ow) * stride_w - pad_w + static_cast<std::int64_t>(kw) * dilation_w;
             if (ih >= 0 && ih < h_in && iw >= 0 && iw < w_in) {
-                col_value = input[((batch * c_in + ic) * h_in + ih) * w_in + iw];
+                const std::int64_t input_index = ((batch * c_in + ic) * h_in + ih) * w_in + iw;
+                col_value = input[input_index];
             }
         }
         tile_col[threadIdx.y][threadIdx.x] = col_value;
@@ -129,7 +132,7 @@ cudaError_t conv2d_nchw_implicit_gemm(
     cudaStream_t stream) {
     if (conv2d_internal::conv2d_args_invalid(
             input, weight, output, n, c_in, h_in, w_in, c_out, k_h, k_w, h_out, w_out,
-            stride_h, stride_w, dilation_h, dilation_w, groups)) {
+            stride_h, stride_w, pad_h, pad_w, dilation_h, dilation_w, groups)) {
         return cudaErrorInvalidValue;
     }
 

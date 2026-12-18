@@ -1,4 +1,5 @@
 #include "cuda/layout.hpp"
+#include "wgkernel/cuda/launch.cuh"
 
 #include <cuda_runtime.h>
 
@@ -6,12 +7,6 @@
 
 namespace wgkernel::cuda {
 namespace {
-
-constexpr int kBlockSize = 256;
-
-int launch_blocks(const std::int64_t numel) {
-    return static_cast<int>((numel + kBlockSize - 1) / kBlockSize);
-}
 
 __global__ void concat_nchw_axis1_kernel(
     const float* a,
@@ -21,65 +16,77 @@ __global__ void concat_nchw_axis1_kernel(
     const int c_b,
     const int h,
     const int w,
-    const int total) {
-    const int linear = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::int64_t total) {
+    const std::int64_t linear = detail::global_thread_id_1d();
     if (linear >= total) {
         return;
     }
 
-    const int c_out = c_a + c_b;
-    int tmp = linear;
-    const int ow = tmp % w;
+    const std::int64_t c_out = static_cast<std::int64_t>(c_a) + c_b;
+    std::int64_t tmp = linear;
+    const std::int64_t ow = tmp % w;
     tmp /= w;
-    const int oh = tmp % h;
+    const std::int64_t oh = tmp % h;
     tmp /= h;
-    const int channel = tmp % c_out;
-    const int batch = tmp / c_out;
+    const std::int64_t channel = tmp % c_out;
+    const std::int64_t batch = tmp / c_out;
 
     if (channel < c_a) {
         output[linear] = a[((batch * c_a + channel) * h + oh) * w + ow];
     } else {
-        const int b_channel = channel - c_a;
+        const std::int64_t b_channel = channel - c_a;
         output[linear] = b[((batch * c_b + b_channel) * h + oh) * w + ow];
     }
 }
 
-__global__ void nchw_to_nhwc_kernel(const float* input, float* output, const int c, const int h, const int w, const int total) {
-    const int linear = blockIdx.x * blockDim.x + threadIdx.x;
+__global__ void nchw_to_nhwc_kernel(
+    const float* input,
+    float* output,
+    const int c,
+    const int h,
+    const int w,
+    const std::int64_t total) {
+    const std::int64_t linear = detail::global_thread_id_1d();
     if (linear >= total) {
         return;
     }
 
-    int tmp = linear;
-    const int channel = tmp % c;
+    std::int64_t tmp = linear;
+    const std::int64_t channel = tmp % c;
     tmp /= c;
-    const int ow = tmp % w;
+    const std::int64_t ow = tmp % w;
     tmp /= w;
-    const int oh = tmp % h;
-    const int batch = tmp / h;
+    const std::int64_t oh = tmp % h;
+    const std::int64_t batch = tmp / h;
 
     output[linear] = input[((batch * c + channel) * h + oh) * w + ow];
 }
 
-__global__ void nhwc_to_nchw_kernel(const float* input, float* output, const int c, const int h, const int w, const int total) {
-    const int linear = blockIdx.x * blockDim.x + threadIdx.x;
+__global__ void nhwc_to_nchw_kernel(
+    const float* input,
+    float* output,
+    const int c,
+    const int h,
+    const int w,
+    const std::int64_t total) {
+    const std::int64_t linear = detail::global_thread_id_1d();
     if (linear >= total) {
         return;
     }
 
-    int tmp = linear;
-    const int ow = tmp % w;
+    std::int64_t tmp = linear;
+    const std::int64_t ow = tmp % w;
     tmp /= w;
-    const int oh = tmp % h;
+    const std::int64_t oh = tmp % h;
     tmp /= h;
-    const int channel = tmp % c;
-    const int batch = tmp / c;
+    const std::int64_t channel = tmp % c;
+    const std::int64_t batch = tmp / c;
 
     output[linear] = input[((batch * h + oh) * w + ow) * c + channel];
 }
 
 __global__ void copy_1d_kernel(const float* input, float* output, const std::int64_t numel) {
-    const std::int64_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::int64_t index = detail::global_thread_id_1d();
     if (index < numel) {
         output[index] = input[index];
     }
@@ -100,8 +107,9 @@ cudaError_t concat_nchw_axis1(
     if (a == nullptr || b == nullptr || output == nullptr || n <= 0 || c_a <= 0 || c_b <= 0 || h <= 0 || w <= 0) {
         return cudaErrorInvalidValue;
     }
-    const int total = n * (c_a + c_b) * h * w;
-    concat_nchw_axis1_kernel<<<launch_blocks(total), kBlockSize, 0, stream>>>(a, b, output, c_a, c_b, h, w, total);
+    const std::int64_t total = static_cast<std::int64_t>(n) * (c_a + c_b) * h * w;
+    concat_nchw_axis1_kernel<<<detail::launch_blocks_1d(total), detail::kDefaultBlockSize, 0, stream>>>(
+        a, b, output, c_a, c_b, h, w, total);
     return cudaGetLastError();
 }
 
@@ -116,8 +124,9 @@ cudaError_t permute_nchw_to_nhwc(
     if (input == nullptr || output == nullptr || n <= 0 || c <= 0 || h <= 0 || w <= 0) {
         return cudaErrorInvalidValue;
     }
-    const int total = n * c * h * w;
-    nchw_to_nhwc_kernel<<<launch_blocks(total), kBlockSize, 0, stream>>>(input, output, c, h, w, total);
+    const std::int64_t total = static_cast<std::int64_t>(n) * c * h * w;
+    nchw_to_nhwc_kernel<<<detail::launch_blocks_1d(total), detail::kDefaultBlockSize, 0, stream>>>(
+        input, output, c, h, w, total);
     return cudaGetLastError();
 }
 
@@ -132,8 +141,9 @@ cudaError_t permute_nhwc_to_nchw(
     if (input == nullptr || output == nullptr || n <= 0 || c <= 0 || h <= 0 || w <= 0) {
         return cudaErrorInvalidValue;
     }
-    const int total = n * c * h * w;
-    nhwc_to_nchw_kernel<<<launch_blocks(total), kBlockSize, 0, stream>>>(input, output, c, h, w, total);
+    const std::int64_t total = static_cast<std::int64_t>(n) * c * h * w;
+    nhwc_to_nchw_kernel<<<detail::launch_blocks_1d(total), detail::kDefaultBlockSize, 0, stream>>>(
+        input, output, c, h, w, total);
     return cudaGetLastError();
 }
 
@@ -141,7 +151,7 @@ cudaError_t copy_1d(const float* input, float* output, const std::int64_t numel,
     if (input == nullptr || output == nullptr || numel <= 0) {
         return cudaErrorInvalidValue;
     }
-    copy_1d_kernel<<<launch_blocks(numel), kBlockSize, 0, stream>>>(input, output, numel);
+    copy_1d_kernel<<<detail::launch_blocks_1d(numel), detail::kDefaultBlockSize, 0, stream>>>(input, output, numel);
     return cudaGetLastError();
 }
 

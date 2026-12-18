@@ -6,6 +6,15 @@
 
 namespace wgkernel::cuda {
 
+cudaError_t embedding(
+    const float* weight,
+    const std::int64_t* indices,
+    float* output,
+    std::int64_t num_indices,
+    std::int64_t num_embeddings,
+    std::int64_t embedding_dim,
+    cudaStream_t stream = nullptr);
+
 cudaError_t slice_1d(
     const float* input,
     float* output,
@@ -17,6 +26,7 @@ cudaError_t slice_1d(
 
 cudaError_t gather_1d(
     const float* input,
+    std::int64_t input_numel,
     const std::int64_t* indices,
     float* output,
     std::int64_t output_numel,

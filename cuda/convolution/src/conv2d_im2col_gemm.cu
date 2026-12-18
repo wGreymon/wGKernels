@@ -17,6 +17,7 @@
 #include <cuda_runtime.h>
 
 #include <cstddef>
+#include <cstdint>
 
 #include "conv2d_internal.cuh"
 
@@ -36,10 +37,8 @@ __global__ void im2col_kernel(
     const int c_in,
     const int h_in,
     const int w_in,
-    const int in_channels_per_group,
     const int k_h,
     const int k_w,
-    const int h_out,
     const int w_out,
     const int stride_h,
     const int stride_w,
@@ -59,19 +58,20 @@ __global__ void im2col_kernel(
     int tmp = k / k_w;
     const int kh = tmp % k_h;
     const int icg = tmp / k_h;
-    const int ic = ic_begin + icg;
+    const std::int64_t ic = ic_begin + icg;
 
     const int ow = p % w_out;
     const int oh = p / w_out;
 
-    const int ih = oh * stride_h - pad_h + kh * dilation_h;
-    const int iw = ow * stride_w - pad_w + kw * dilation_w;
+    const std::int64_t ih = static_cast<std::int64_t>(oh) * stride_h - pad_h + static_cast<std::int64_t>(kh) * dilation_h;
+    const std::int64_t iw = static_cast<std::int64_t>(ow) * stride_w - pad_w + static_cast<std::int64_t>(kw) * dilation_w;
 
     float value = 0.0f;
     if (ih >= 0 && ih < h_in && iw >= 0 && iw < w_in) {
-        value = input[((batch * c_in + ic) * h_in + ih) * w_in + iw];
+        const std::int64_t input_index = ((static_cast<std::int64_t>(batch) * c_in + ic) * h_in + ih) * w_in + iw;
+        value = input[input_index];
     }
-    col[k * n_dim + p] = value;
+    col[static_cast<std::int64_t>(k) * n_dim + p] = value;
 }
 
 // Tiled GEMM：C[M, N] = A[M, K] * B[K, N]，可选 per-row bias。
@@ -95,11 +95,11 @@ __global__ void gemm_tiled_kernel(
     for (int t = 0; t < num_tiles; ++t) {
         const int a_col = t * kTile + threadIdx.x;
         tile_a[threadIdx.y][threadIdx.x] =
-            (row < M && a_col < K) ? A[row * K + a_col] : 0.0f;
+            (row < M && a_col < K) ? A[static_cast<std::int64_t>(row) * K + a_col] : 0.0f;
 
         const int b_row = t * kTile + threadIdx.y;
         tile_b[threadIdx.y][threadIdx.x] =
-            (b_row < K && col < N) ? B[b_row * N + col] : 0.0f;
+            (b_row < K && col < N) ? B[static_cast<std::int64_t>(b_row) * N + col] : 0.0f;
 
         __syncthreads();
 
@@ -113,7 +113,7 @@ __global__ void gemm_tiled_kernel(
         if (bias != nullptr) {
             acc += bias[row];
         }
-        C[row * N + col] = acc;
+        C[static_cast<std::int64_t>(row) * N + col] = acc;
     }
 }
 
@@ -143,7 +143,7 @@ cudaError_t conv2d_nchw_im2col_gemm(
     cudaStream_t stream) {
     if (conv2d_internal::conv2d_args_invalid(
             input, weight, output, n, c_in, h_in, w_in, c_out, k_h, k_w, h_out, w_out,
-            stride_h, stride_w, dilation_h, dilation_w, groups)) {
+            stride_h, stride_w, pad_h, pad_w, dilation_h, dilation_w, groups)) {
         return cudaErrorInvalidValue;
     }
 
@@ -172,8 +172,8 @@ cudaError_t conv2d_nchw_im2col_gemm(
             const int oc_begin = group * out_channels_per_group;
 
             im2col_kernel<<<im2col_grid, im2col_block, 0, stream>>>(
-                input, col, batch, ic_begin, c_in, h_in, w_in, in_channels_per_group,
-                k_h, k_w, h_out, w_out, stride_h, stride_w, pad_h, pad_w,
+                input, col, batch, ic_begin, c_in, h_in, w_in,
+                k_h, k_w, w_out, stride_h, stride_w, pad_h, pad_w,
                 dilation_h, dilation_w, K, N);
             status = cudaGetLastError();
             if (status != cudaSuccess) {

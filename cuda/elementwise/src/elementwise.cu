@@ -1,4 +1,5 @@
 #include "cuda/elementwise.hpp"
+#include "wgkernel/cuda/launch.cuh"
 
 #include <cuda_runtime.h>
 
@@ -7,12 +8,6 @@
 namespace wgkernel::cuda {
 namespace {
 
-constexpr int kBlockSize = 256;
-
-int launch_blocks(const std::int64_t numel) {
-    return static_cast<int>((numel + kBlockSize - 1) / kBlockSize);
-}
-
 template <typename Op>
 __global__ void binary_kernel(
     const float* a,
@@ -20,7 +15,7 @@ __global__ void binary_kernel(
     float* output,
     const std::int64_t numel,
     Op op) {
-    const std::int64_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::int64_t index = detail::global_thread_id_1d();
     if (index < numel) {
         output[index] = op(a[index], b[index]);
     }
@@ -48,7 +43,8 @@ cudaError_t add(const float* a, const float* b, float* output, const std::int64_
     if (invalid_binary_args(a, b, output, numel)) {
         return cudaErrorInvalidValue;
     }
-    binary_kernel<<<launch_blocks(numel), kBlockSize, 0, stream>>>(a, b, output, numel, AddOp {});
+    binary_kernel<<<detail::launch_blocks_1d(numel), detail::kDefaultBlockSize, 0, stream>>>(
+        a, b, output, numel, AddOp {});
     return cudaGetLastError();
 }
 
@@ -56,7 +52,8 @@ cudaError_t sub(const float* a, const float* b, float* output, const std::int64_
     if (invalid_binary_args(a, b, output, numel)) {
         return cudaErrorInvalidValue;
     }
-    binary_kernel<<<launch_blocks(numel), kBlockSize, 0, stream>>>(a, b, output, numel, SubOp {});
+    binary_kernel<<<detail::launch_blocks_1d(numel), detail::kDefaultBlockSize, 0, stream>>>(
+        a, b, output, numel, SubOp {});
     return cudaGetLastError();
 }
 
@@ -64,7 +61,8 @@ cudaError_t mul(const float* a, const float* b, float* output, const std::int64_
     if (invalid_binary_args(a, b, output, numel)) {
         return cudaErrorInvalidValue;
     }
-    binary_kernel<<<launch_blocks(numel), kBlockSize, 0, stream>>>(a, b, output, numel, MulOp {});
+    binary_kernel<<<detail::launch_blocks_1d(numel), detail::kDefaultBlockSize, 0, stream>>>(
+        a, b, output, numel, MulOp {});
     return cudaGetLastError();
 }
 

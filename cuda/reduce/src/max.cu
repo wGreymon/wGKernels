@@ -1,8 +1,8 @@
 #include "cuda/reduce.hpp"
 
-#include "reduce_utils.cuh"
+#include "wgkernel/cuda/reduce_utils.cuh"
 
-#include <cfloat>
+#include <cmath>
 
 namespace wgkernel::cuda {
 namespace {
@@ -21,7 +21,7 @@ __global__ void reduce_max_v1_kernel(const float* input, float* output, const st
     const std::int64_t global_thread_id = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + thread_id;
     const std::int64_t stride = static_cast<std::int64_t>(blockDim.x) * gridDim.x;
 
-    float max_value = -FLT_MAX;
+    float max_value = -INFINITY;
     for (std::int64_t index = global_thread_id; index < numel; index += stride) {
         max_value = max_value > input[index] ? max_value : input[index];
     }
@@ -43,7 +43,7 @@ __global__ void reduce_max_v2_kernel(const float* input, float* output, const st
     const std::int64_t global_thread_id = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + thread_id;
     const std::int64_t stride = static_cast<std::int64_t>(blockDim.x) * gridDim.x;
 
-    float max_value = -FLT_MAX;
+    float max_value = -INFINITY;
     for (std::int64_t index = global_thread_id; index < numel; index += stride) {
         max_value = max_value > input[index] ? max_value : input[index];
     }
@@ -55,7 +55,7 @@ __global__ void reduce_max_v2_kernel(const float* input, float* output, const st
     __syncthreads();
 
     if (warp_id == 0) {
-        float block_max = lane_id < num_warps ? warp_max_values[lane_id] : -FLT_MAX;
+        float block_max = lane_id < num_warps ? warp_max_values[lane_id] : -INFINITY;
         block_max = reduce_detail::warp_reduce(block_max, MaxReducer {});
         if (lane_id == 0) {
             output[blockIdx.x] = block_max;

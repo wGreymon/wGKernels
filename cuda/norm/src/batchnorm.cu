@@ -1,11 +1,12 @@
 #include "cuda/norm.hpp"
+#include "wgkernel/cuda/launch.cuh"
 
 #include <cuda_runtime.h>
 
+#include <cstdint>
+
 namespace wgkernel::cuda {
 namespace {
-
-constexpr int kBlockSize = 256;
 
 __global__ void batchnorm2d_inference_nchw_kernel(
     const float* input,
@@ -15,13 +16,13 @@ __global__ void batchnorm2d_inference_nchw_kernel(
     const int c,
     const int h,
     const int w,
-    const int total) {
-    const int linear = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::int64_t total) {
+    const std::int64_t linear = detail::global_thread_id_1d();
     if (linear >= total) {
         return;
     }
-    const int spatial = h * w;
-    const int channel = (linear / spatial) % c;
+    const std::int64_t spatial = static_cast<std::int64_t>(h) * w;
+    const std::int64_t channel = (linear / spatial) % c;
     output[linear] = input[linear] * scale[channel] + bias[channel];
 }
 
@@ -41,9 +42,9 @@ cudaError_t batchnorm2d_inference_nchw(
         h <= 0 || w <= 0) {
         return cudaErrorInvalidValue;
     }
-    const int total = n * c * h * w;
-    const int blocks = (total + kBlockSize - 1) / kBlockSize;
-    batchnorm2d_inference_nchw_kernel<<<blocks, kBlockSize, 0, stream>>>(input, scale, bias, output, c, h, w, total);
+    const std::int64_t total = static_cast<std::int64_t>(n) * c * h * w;
+    batchnorm2d_inference_nchw_kernel<<<detail::launch_blocks_1d(total), detail::kDefaultBlockSize, 0, stream>>>(
+        input, scale, bias, output, c, h, w, total);
     return cudaGetLastError();
 }
 

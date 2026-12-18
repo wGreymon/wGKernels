@@ -1,17 +1,32 @@
 #include "cuda/embedding_indexing.hpp"
+#include "wgkernel/cuda/launch.cuh"
 
 #include <cuda_runtime.h>
 
-#include <cfloat>
+#include <cmath>
 #include <cstdint>
 
 namespace wgkernel::cuda {
 namespace {
 
-constexpr int kBlockSize = 256;
+__global__ void embedding_kernel(
+    const float* weight,
+    const std::int64_t* indices,
+    float* output,
+    const std::int64_t num_embeddings,
+    const std::int64_t embedding_dim,
+    const std::int64_t total) {
+    const std::int64_t index = detail::global_thread_id_1d();
+    if (index >= total) {
+        return;
+    }
 
-int launch_blocks(const std::int64_t numel) {
-    return static_cast<int>((numel + kBlockSize - 1) / kBlockSize);
+    const std::int64_t index_pos = index / embedding_dim;
+    const std::int64_t dim = index % embedding_dim;
+    const std::int64_t emb_idx = indices[index_pos];
+    output[index] = (emb_idx >= 0 && emb_idx < num_embeddings)
+        ? weight[emb_idx * embedding_dim + dim]
+        : 0.0f;
 }
 
 __global__ void slice_1d_kernel(
@@ -21,23 +36,26 @@ __global__ void slice_1d_kernel(
     const std::int64_t start,
     const std::int64_t step,
     const std::int64_t output_numel) {
-    const std::int64_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::int64_t index = detail::global_thread_id_1d();
     if (index >= output_numel) {
         return;
     }
     const std::int64_t input_index = start + index * step;
-    output[index] = input_index >= 0 && input_index < input_numel ? input[input_index] : 0.0f;
+    output[index] = (input_index >= 0 && input_index < input_numel) ? input[input_index] : 0.0f;
 }
 
 __global__ void gather_1d_kernel(
     const float* input,
+    const std::int64_t input_numel,
     const std::int64_t* indices,
     float* output,
     const std::int64_t output_numel) {
-    const std::int64_t index = blockIdx.x * blockDim.x + threadIdx.x;
-    if (index < output_numel) {
-        output[index] = input[indices[index]];
+    const std::int64_t index = detail::global_thread_id_1d();
+    if (index >= output_numel) {
+        return;
     }
+    const std::int64_t src_index = indices[index];
+    output[index] = (src_index >= 0 && src_index < input_numel) ? input[src_index] : 0.0f;
 }
 
 __global__ void topk_1d_kernel(
@@ -51,15 +69,19 @@ __global__ void topk_1d_kernel(
     }
 
     for (int out = 0; out < k; ++out) {
-        float best_value = -FLT_MAX;
+        float best_value = -INFINITY;
         std::int64_t best_index = -1;
         for (std::int64_t index = 0; index < numel; ++index) {
             bool used = false;
             for (int prev = 0; prev < out; ++prev) {
-                used = used || indices[prev] == index;
+                if (indices[prev] == index) {
+                    used = true;
+                    break;
+                }
             }
-            if (!used && (input[index] > best_value || (input[index] == best_value && index < best_index))) {
-                best_value = input[index];
+            const float val = input[index];
+            if (!used && (best_index < 0 || val > best_value || (val == best_value && index < best_index))) {
+                best_value = val;
                 best_index = index;
             }
         }
@@ -85,8 +107,9 @@ __global__ void sort_1d_kernel(
 
     for (std::int64_t i = 0; i < numel; ++i) {
         for (std::int64_t j = i + 1; j < numel; ++j) {
-            const bool should_swap = descending ? values[j] > values[i] : values[j] < values[i];
-            if (should_swap) {
+            const bool value_better = descending ? (values[j] > values[i]) : (values[j] < values[i]);
+            const bool tie_better = (values[j] == values[i]) && (indices[j] < indices[i]);
+            if (value_better || tie_better) {
                 const float value = values[i];
                 values[i] = values[j];
                 values[j] = value;
@@ -100,6 +123,24 @@ __global__ void sort_1d_kernel(
 
 }  // namespace
 
+cudaError_t embedding(
+    const float* weight,
+    const std::int64_t* indices,
+    float* output,
+    const std::int64_t num_indices,
+    const std::int64_t num_embeddings,
+    const std::int64_t embedding_dim,
+    cudaStream_t stream) {
+    if (weight == nullptr || indices == nullptr || output == nullptr || num_indices <= 0 || num_embeddings <= 0 ||
+        embedding_dim <= 0) {
+        return cudaErrorInvalidValue;
+    }
+    const std::int64_t total = num_indices * embedding_dim;
+    embedding_kernel<<<detail::launch_blocks_1d(total), detail::kDefaultBlockSize, 0, stream>>>(
+        weight, indices, output, num_embeddings, embedding_dim, total);
+    return cudaGetLastError();
+}
+
 cudaError_t slice_1d(
     const float* input,
     float* output,
@@ -111,20 +152,23 @@ cudaError_t slice_1d(
     if (input == nullptr || output == nullptr || input_numel <= 0 || step == 0 || output_numel <= 0) {
         return cudaErrorInvalidValue;
     }
-    slice_1d_kernel<<<launch_blocks(output_numel), kBlockSize, 0, stream>>>(input, output, input_numel, start, step, output_numel);
+    slice_1d_kernel<<<detail::launch_blocks_1d(output_numel), detail::kDefaultBlockSize, 0, stream>>>(
+        input, output, input_numel, start, step, output_numel);
     return cudaGetLastError();
 }
 
 cudaError_t gather_1d(
     const float* input,
+    const std::int64_t input_numel,
     const std::int64_t* indices,
     float* output,
     const std::int64_t output_numel,
     cudaStream_t stream) {
-    if (input == nullptr || indices == nullptr || output == nullptr || output_numel <= 0) {
+    if (input == nullptr || indices == nullptr || output == nullptr || input_numel <= 0 || output_numel <= 0) {
         return cudaErrorInvalidValue;
     }
-    gather_1d_kernel<<<launch_blocks(output_numel), kBlockSize, 0, stream>>>(input, indices, output, output_numel);
+    gather_1d_kernel<<<detail::launch_blocks_1d(output_numel), detail::kDefaultBlockSize, 0, stream>>>(
+        input, input_numel, indices, output, output_numel);
     return cudaGetLastError();
 }
 

@@ -1,20 +1,16 @@
 #include "cuda/activation.hpp"
+#include "wgkernel/cuda/launch.cuh"
 
 #include <cuda_runtime.h>
 
+#include <cmath>
 #include <cstdint>
 
 namespace wgkernel::cuda {
 namespace {
 
-constexpr int kBlockSize = 256;
-
-int launch_blocks(const std::int64_t numel) {
-    return static_cast<int>((numel + kBlockSize - 1) / kBlockSize);
-}
-
 __global__ void silu_kernel(const float* input, float* output, const std::int64_t numel) {
-    const std::int64_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::int64_t index = detail::global_thread_id_1d();
     if (index < numel) {
         const float value = input[index];
         output[index] = value / (1.0f + expf(-value));
@@ -22,14 +18,14 @@ __global__ void silu_kernel(const float* input, float* output, const std::int64_
 }
 
 __global__ void sigmoid_kernel(const float* input, float* output, const std::int64_t numel) {
-    const std::int64_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::int64_t index = detail::global_thread_id_1d();
     if (index < numel) {
         output[index] = 1.0f / (1.0f + expf(-input[index]));
     }
 }
 
 __global__ void exp_kernel(const float* input, float* output, const std::int64_t numel) {
-    const std::int64_t index = blockIdx.x * blockDim.x + threadIdx.x;
+    const std::int64_t index = detail::global_thread_id_1d();
     if (index < numel) {
         output[index] = expf(input[index]);
     }
@@ -45,7 +41,7 @@ cudaError_t silu(const float* input, float* output, const std::int64_t numel, cu
     if (invalid_unary_args(input, output, numel)) {
         return cudaErrorInvalidValue;
     }
-    silu_kernel<<<launch_blocks(numel), kBlockSize, 0, stream>>>(input, output, numel);
+    silu_kernel<<<detail::launch_blocks_1d(numel), detail::kDefaultBlockSize, 0, stream>>>(input, output, numel);
     return cudaGetLastError();
 }
 
@@ -53,7 +49,7 @@ cudaError_t sigmoid(const float* input, float* output, const std::int64_t numel,
     if (invalid_unary_args(input, output, numel)) {
         return cudaErrorInvalidValue;
     }
-    sigmoid_kernel<<<launch_blocks(numel), kBlockSize, 0, stream>>>(input, output, numel);
+    sigmoid_kernel<<<detail::launch_blocks_1d(numel), detail::kDefaultBlockSize, 0, stream>>>(input, output, numel);
     return cudaGetLastError();
 }
 
@@ -61,7 +57,7 @@ cudaError_t exp(const float* input, float* output, const std::int64_t numel, cud
     if (invalid_unary_args(input, output, numel)) {
         return cudaErrorInvalidValue;
     }
-    exp_kernel<<<launch_blocks(numel), kBlockSize, 0, stream>>>(input, output, numel);
+    exp_kernel<<<detail::launch_blocks_1d(numel), detail::kDefaultBlockSize, 0, stream>>>(input, output, numel);
     return cudaGetLastError();
 }
 

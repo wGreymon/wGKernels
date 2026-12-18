@@ -20,6 +20,8 @@ bool conv2d_args_invalid(
     int w_out,
     int stride_h,
     int stride_w,
+    int pad_h,
+    int pad_w,
     int dilation_h,
     int dilation_w,
     int groups);
