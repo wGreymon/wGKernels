@@ -74,6 +74,7 @@ if(WGKERNEL_ENABLE_CUDA)
         wgkernel_cuda_convolution
         wgkernel_cuda_pooling
         wgkernel_cuda_quantization
+        wgkernel_cuda_fused_ops
         wgkernel_cuda_kv_cache
         wgkernel_cuda_resize
         wgkernel_cuda_rope
