@@ -2,8 +2,12 @@
 #include "register_ops.hpp"
 
 #include "cuda/convolution.hpp"
+#include "cuda/resize.hpp"
 
 #include <cuda_runtime.h>
+
+#include <cstddef>
+#include <cstdint>
 
 #include <stdexcept>
 #include <string>
@@ -61,6 +65,125 @@ py::object py_conv2d_nchw(
     return output;
 }
 
+py::object py_resize2d_nearest_nchw(
+    const py::object& input_obj,
+    const std::int64_t out_h,
+    const std::int64_t out_w) {
+    const py::object input = require_tensor(input_obj, "input", true, "float32", 4);
+    const std::int64_t n = input.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t c = input.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t in_h = input.attr("size")(2).cast<std::int64_t>();
+    const std::int64_t in_w = input.attr("size")(3).cast<std::int64_t>();
+    if (n <= 0 || c <= 0 || in_h <= 0 || in_w <= 0 || out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("resize2d_nearest_nchw: all dimensions must be positive");
+    }
+
+    py::object output = make_empty_tensor({n, c, out_h, out_w}, input.attr("device"), "float32");
+    const cudaError_t status = wgkernel::cuda::resize2d_nearest_nchw(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(output),
+        n, c, in_h, in_w, out_h, out_w,
+        current_cuda_stream(input));
+    check_cuda_status(status, "resize2d_nearest_nchw");
+    return output;
+}
+
+py::object py_resize2d_bilinear_nchw(
+    const py::object& input_obj,
+    const std::int64_t out_h,
+    const std::int64_t out_w,
+    const bool align_corners) {
+    const py::object input = require_tensor(input_obj, "input", true, "float32", 4);
+    const std::int64_t n = input.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t c = input.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t in_h = input.attr("size")(2).cast<std::int64_t>();
+    const std::int64_t in_w = input.attr("size")(3).cast<std::int64_t>();
+    if (n <= 0 || c <= 0 || in_h <= 0 || in_w <= 0 || out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("resize2d_bilinear_nchw: all dimensions must be positive");
+    }
+
+    py::object output = make_empty_tensor({n, c, out_h, out_w}, input.attr("device"), "float32");
+    const cudaError_t status = wgkernel::cuda::resize2d_bilinear_nchw(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(output),
+        n, c, in_h, in_w, out_h, out_w,
+        align_corners,
+        current_cuda_stream(input));
+    check_cuda_status(status, "resize2d_bilinear_nchw");
+    return output;
+}
+
+py::object py_grid_sample_nchw(
+    const py::object& input_obj,
+    const py::object& grid_obj,
+    const bool align_corners) {
+    const py::object input = require_tensor(input_obj, "input", true, "float32", 4);
+    const py::object grid = require_tensor(grid_obj, "grid", true, "float32", 4);
+    require_same_device(input, grid, "grid_sample_nchw");
+
+    const std::int64_t n = input.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t c = input.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t in_h = input.attr("size")(2).cast<std::int64_t>();
+    const std::int64_t in_w = input.attr("size")(3).cast<std::int64_t>();
+    const std::int64_t out_h = grid.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t out_w = grid.attr("size")(2).cast<std::int64_t>();
+
+    if (grid.attr("size")(0).cast<std::int64_t>() != n || grid.attr("size")(3).cast<std::int64_t>() != 2) {
+        throw std::invalid_argument("grid_sample_nchw: grid must have shape [N, H_out, W_out, 2]");
+    }
+    if (n <= 0 || c <= 0 || in_h <= 0 || in_w <= 0 || out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("grid_sample_nchw: all dimensions must be positive");
+    }
+
+    py::object output = make_empty_tensor({n, c, out_h, out_w}, input.attr("device"), "float32");
+    const cudaError_t status = wgkernel::cuda::grid_sample_nchw(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(grid),
+        tensor_data_ptr<float>(output),
+        n, c, in_h, in_w, out_h, out_w,
+        align_corners,
+        current_cuda_stream(input));
+    check_cuda_status(status, "grid_sample_nchw");
+    return output;
+}
+
+py::object py_nms_2d(
+    const py::object& boxes_obj,
+    const py::object& scores_obj,
+    const double iou_threshold) {
+    const py::object boxes = require_tensor(boxes_obj, "boxes", true, "float32", 2);
+    const py::object scores = require_tensor(scores_obj, "scores", true, "float32", 1);
+    require_same_device(boxes, scores, "nms_2d");
+
+    const std::int64_t num_boxes = boxes.attr("size")(0).cast<std::int64_t>();
+    if (boxes.attr("size")(1).cast<std::int64_t>() != 4 ||
+        scores.attr("size")(0).cast<std::int64_t>() != num_boxes ||
+        iou_threshold < 0.0) {
+        throw std::invalid_argument("nms_2d: boxes must be [N, 4], scores [N], iou_threshold >= 0");
+    }
+
+    py::object kept_indices = make_empty_tensor({num_boxes}, boxes.attr("device"), "int64");
+    py::object num_kept = make_empty_tensor({1}, boxes.attr("device"), "int64");
+    const std::size_t ws_bytes = wgkernel::cuda::nms_2d_workspace_size(num_boxes);
+    py::object workspace = make_cuda_workspace(ws_bytes, boxes);
+    void* ws_ptr = ws_bytes > 0 ? static_cast<void*>(tensor_data_ptr<std::uint8_t>(workspace)) : nullptr;
+
+    const cudaError_t status = wgkernel::cuda::nms_2d(
+        tensor_data_ptr<float>(boxes),
+        tensor_data_ptr<float>(scores),
+        tensor_data_ptr<std::int64_t>(kept_indices),
+        tensor_data_ptr<std::int64_t>(num_kept),
+        ws_ptr,
+        ws_bytes,
+        num_boxes,
+        static_cast<float>(iou_threshold),
+        current_cuda_stream(boxes));
+    check_cuda_status(status, "nms_2d");
+
+    const std::int64_t kept_count = num_kept.attr("item")().cast<std::int64_t>();
+    return kept_indices.attr("narrow")(0, 0, kept_count).attr("contiguous")();
+}
+
 }  // namespace
 
 void register_cv_and_ext_ops(py::module_& m, std::vector<std::string>& ops) {
@@ -79,7 +202,38 @@ void register_cv_and_ext_ops(py::module_& m, std::vector<std::string>& ops) {
         "groups"_a = 1,
         "algo"_a = "naive",
         "Conv2d NCHW over CUDA float32 tensors");
-    ops.push_back("conv2d_nchw");
+    m.def(
+        "resize2d_nearest_nchw",
+        &py_resize2d_nearest_nchw,
+        "input"_a,
+        "out_h"_a,
+        "out_w"_a,
+        "Nearest-neighbor 2D image resize (NCHW)");
+    m.def(
+        "resize2d_bilinear_nchw",
+        &py_resize2d_bilinear_nchw,
+        "input"_a,
+        "out_h"_a,
+        "out_w"_a,
+        "align_corners"_a = false,
+        "Bilinear 2D image resize (NCHW)");
+    m.def(
+        "grid_sample_nchw",
+        &py_grid_sample_nchw,
+        "input"_a,
+        "grid"_a,
+        "align_corners"_a = false,
+        "Bilinear grid sampling with zero padding (NCHW)");
+    m.def(
+        "nms_2d",
+        &py_nms_2d,
+        "boxes"_a,
+        "scores"_a,
+        "iou_threshold"_a = 0.5,
+        "2D greedy Non-Maximum Suppression returning kept indices");
+    ops.insert(
+        ops.end(),
+        {"conv2d_nchw", "resize2d_nearest_nchw", "resize2d_bilinear_nchw", "grid_sample_nchw", "nms_2d"});
 }
 
 }  // namespace wgkernel::py_bindings
