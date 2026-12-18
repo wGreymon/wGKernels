@@ -45,6 +45,7 @@ if(WGKERNEL_ENABLE_CPU)
         wgkernel_cpu_norm
         wgkernel_cpu_pooling
         wgkernel_cpu_reduce
+        wgkernel_cpu_rope
     )
 
     target_include_directories(wgkernel_cpu PRIVATE
@@ -70,6 +71,7 @@ if(WGKERNEL_ENABLE_CUDA)
         wgkernel_cuda_norm
         wgkernel_cuda_convolution
         wgkernel_cuda_pooling
+        wgkernel_cuda_rope
     )
 
     pybind11_add_module(wgkernel_cuda
