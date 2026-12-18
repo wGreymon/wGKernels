@@ -4,10 +4,10 @@
 
 当前阶段目标：
 
-- 先覆盖常见深度学习和 YOLOX 推理算子。
+- 同时覆盖常见 **CV（CNN / 检测 / ViT）** 与 **LLM（含 VLM / MoE 推理服务）** 核心算子。
 - 每个算子先实现清晰、安全的 naive/baseline 版本，并通过 `wgkernel_cuda` 零拷贝 `torch.Tensor` 接口对齐 PyTorch。
-- 后续逐个补充 C++ benchmark driver、NCU profiling 与 SM89 性能优化。
-- 优先对齐 NVIDIA CUDA 平台，后续再扩展到 `cutlass/` 等其它后端。
+- 逐步引入 **`FP16 / BF16`（及后续 `FP8 / INT8`）** 模板支持，按 P0/P1/P2 梯队补充 C++ benchmark driver、NCU Roofline 分析与 SM89 性能优化。
+- 优先对齐 NVIDIA CUDA 平台，CV 算子主要对标 `cuDNN / CUTLASS`，LLM Serving 算子主要对标 `FlashInfer / cuBLASLt`。
 
 ## 状态说明
 
@@ -24,19 +24,24 @@
 
 | 类别 | 目录 | 当前状态 | 正确性参考 | 性能对标 | 下一步 |
 | --- | --- | --- | --- | --- | --- |
-| `reduce` | `cuda/reduce/` | `Benchmark Ready` | PyTorch (`sum`, `max`, `argmax`, `softmax`) | PyTorch | 补 row-wise reduce、`logsumexp` 与单 pass 融合 |
-| `convolution` | `cuda/convolution/` | `Correctness Ready` | PyTorch `conv2d`（4 种算法已对拍） | cuDNN | 补 `conv2d_benchmark.cu` 并优化 shared tiling / Tensor Core |
-| `activation` | `cuda/activation/` | `Correctness Ready` | PyTorch (`silu`, `sigmoid`, `exp`) | PyTorch | 向量化读写（`float4`）与 benchmark driver |
-| `elementwise` | `cuda/elementwise/` | `Correctness Ready` | PyTorch (`add`, `sub`, `mul`) | PyTorch | 向量化读写、broadcast 与 benchmark driver |
-| `norm` | `cuda/norm/` | `Correctness Ready` | PyTorch (`batchnorm2d`, `rmsnorm`) | PyTorch | 补 `layernorm`、`groupnorm` 与 vectorized `rmsnorm` |
-| `pooling` | `cuda/pooling/` | `Correctness Ready` | PyTorch `max_pool2d` | PyTorch / cuDNN | 补 `avgpool2d`、tiling 与 benchmark driver |
+| `reduce` | `cuda/reduce/` | `Benchmark Ready` | PyTorch (`sum`, `max`, `argmax`, `softmax`) | PyTorch / FlashInfer | 补 `row-wise softmax`、`logsumexp` 与单 pass 融合 |
+| `convolution` | `cuda/convolution/` | `Correctness Ready` | PyTorch `conv2d`（4 种算法已对拍） | cuDNN / CUTLASS | 补 `conv2d_benchmark.cu` 并优化 shared tiling / Tensor Core |
+| `activation` | `cuda/activation/` | `Correctness Ready` | PyTorch (`silu`, `sigmoid`, `exp`) | PyTorch | 向量化读写（`float4`）、补 `relu`/`gelu` 与 benchmark driver |
+| `elementwise` | `cuda/elementwise/` | `Correctness Ready` | PyTorch (`add`, `sub`, `mul`) | PyTorch | 向量化读写、broadcast、补 `div` 与 benchmark driver |
+| `norm` | `cuda/norm/` | `Correctness Ready` | PyTorch (`batchnorm2d`, `rmsnorm`) | PyTorch / FlashInfer | 补 `layernorm`、`groupnorm` 与 vectorized `rmsnorm` |
+| `pooling` | `cuda/pooling/` | `Correctness Ready` | PyTorch `max_pool2d` | PyTorch / cuDNN | 补 `avgpool2d`、`global_avgpool2d`、tiling 与 benchmark driver |
 | `layout` | `cuda/layout/` | `Correctness Ready` | PyTorch (`cat`, `permute`, `clone`) | effective bandwidth | 补 bank-conflict-free `transpose` 与向量化 |
 | `embedding / indexing` | `cuda/embedding_indexing/` | `Correctness Ready` | PyTorch (`embedding`, `slice`, `gather`, `topk`, `sort`) | PyTorch | 用并行 bitonic/radix 替换单线程 naive `topk/sort` |
-| `gemm / matmul` | `cuda/gemm/` | `Planned` | PyTorch / cuBLAS | cuBLAS / cuBLASLt | 实现 CUDA Core SGEMM baseline 并对标 cuBLAS |
-| `gemv` | `cuda/gemv/` | `Planned` | PyTorch | cuBLAS | 实现 warp-reduce SGEMV baseline |
-| `attention` | `cuda/attention/` | `Planned` | PyTorch SDPA | FlashAttention | 实现 standard attention 与 tiled online-softmax |
-| `quantization` | `cuda/quantization/` | `Planned` | PyTorch / reference | cuBLASLt / CUTLASS | 实现 quantize / dequantize baseline |
-| `fused ops` | `cuda/fused_ops/` | `Planned` | PyTorch 组合表达式 | fused reference | 暂缓，先打通核心单算子优化链路 |
+| `gemm / matmul` | `cuda/gemm/` | `Planned` | PyTorch / cuBLAS | cuBLAS / cuBLASLt / CUTLASS | P0：实现 CUDA Core SGEMM -> SM89 Tensor Core HGEMM 并对标 cuBLAS |
+| `gemv` | `cuda/gemv/` | `Planned` | PyTorch | cuBLAS / 理论带宽 | P0：实现 warp-reduce SGEMV / HGEMV baseline |
+| `attention` | `cuda/attention/` | `Planned` | PyTorch SDPA | FlashInfer / FlashAttention | P0：Prefill FlashAttention + Decode Split-KV PagedAttention + Linear Attention |
+| `rope / position_encoding` | `cuda/rope/` | `Planned` | PyTorch | FlashInfer | P1：实现 1D RoPE 与多模态 2D / M-RoPE |
+| `kv_cache` | `cuda/kv_cache/` | `Planned` | PyTorch | FlashInfer | P1：实现 Paged KV `reshape_and_cache`（fp16/bf16/fp8） |
+| `moe / grouped_gemm` | `cuda/moe/` | `Planned` | PyTorch | FlashInfer / CUTLASS | P2：实现变长 $M$ `grouped_gemm`、`moe_topk_router`、`token_permute/unpermute` |
+| `sampling & scan` | `cuda/sampling/` | `Planned` | PyTorch `topk`/`sort`/`cumsum` | FlashInfer / CUB | P1：实现并行 `scan` 与无排序 Top-K/Top-P/Min-P Rejection Sampling |
+| `resize / cv_postprocess` | `cuda/resize/` | `Planned` | PyTorch / torchvision | PyTorch / TensorRT | P1/P2：实现 Nearest/Bilinear `resize2d`、Bitmask `gpu_nms`、`grid_sample` |
+| `quantization` | `cuda/quantization/` | `Planned` | PyTorch / reference | cuBLASLt / CUTLASS / FlashInfer | P2：拆分 Weight-Only（W4A16/W8A16 GEMV）与 W8A8（INT8/FP8 GEMM）两条线 |
+| `fused ops` | `cuda/fused_ops/` | `Planned` | PyTorch 组合表达式 | FlashInfer / cuDNN / fused reference | P1/P2：`SwiGLU`、`Residual+RMSNorm`、`QKNorm+RoPE`、`Conv2d+Bias+SiLU` |
 
 ## YOLOX 相关算子落点
 
@@ -58,12 +63,16 @@
 | `Gather` | `cuda/embedding_indexing/` | `gather_1d` | 1D gather（带边界校验） |
 | `TopK / Sort` | `cuda/embedding_indexing/` | `topk_1d`、`sort_1d` | 单线程确定性 tie-break baseline，待并行化 |
 
-## 短期优先级
+## 短期优先级（对齐 P0 / P1 / P2）
 
-1. 为 `Conv2d`、`RMSNorm`、`Activation/Elementwise` 补充 `benchmarks/cuda/*_benchmark.cu` 与 NCU profiling 分析。
-2. 实现 `cuda/gemm/`（CUDA Core Tiled SGEMM -> 向量化双缓冲 -> SM89 Tensor Core）并与 `cuBLAS` 对标。
-3. 补齐 `cuda/attention/`（Standard Attention -> FlashAttention-like Tiled Online Softmax）。
-4. 并行化 `cuda/embedding_indexing/` 中的 `topk_1d` 和 `sort_1d`。
+1. **横切基础**：为公共头文件与零拷贝 Python 绑定提前扩展 `FP16 / BF16`（及后续量化 `INT8 / FP8`）类型支持。
+2. **P0 核心算子**：
+   - `cuda/gemm/`：CUDA Core Tiled SGEMM -> 向量化双缓冲 -> SM89 Tensor Core HGEMM，并对标 `cuBLAS`。
+   - `cuda/gemv/` & `cuda/reduce/` & `cuda/norm/` & `cuda/layout/`：补齐 `gemv`、`row-wise softmax`、`vectorized rmsnorm` 与 bank-conflict-free `transpose`。
+   - `cuda/attention/`：实现 Standard Attention -> Prefill FlashAttention -> Decode Split-KV PagedAttention，并对标 `FlashInfer`。
+   - 为 `Conv2d`、`RMSNorm`、`Activation/Elementwise` 补充 `benchmarks/cuda/*_benchmark.cu` 与 NCU profiling 分析。
+3. **P1 高频拼图**：补齐 `RoPE (1D / 2D / M-RoPE)`、Paged KV Cache `reshape_and_cache`、`Fused SwiGLU` / `Residual+RMSNorm`、`Resize2d`、并行 `scan` 与无排序 `Top-K / Top-P / Min-P Sampling`。
+4. **P2 高阶加分**：推进 `Grouped GEMM & MoE`、`W4A16 / W8A8 / FP8` 量化、`GPU Bitmask NMS / GridSample` 以及 `Linear Attention / Causal Conv1d`。
 
 ## 正确性测试现状
 

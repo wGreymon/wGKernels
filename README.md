@@ -29,21 +29,26 @@
 
 ## 规划方向
 
-当前仓库计划围绕以下算子大类展开：
+当前仓库同时面向 **CV（CNN / 检测 / ViT）** 与 **LLM（含 VLM / MoE 推理服务）** 两大方向，围绕以下算子大类展开，并跨算子推进 **`FP16 / BF16`（及后续 `FP8 / INT8`）多精度支持**：
 
 1. `gemm / matmul`
 2. `gemv`
-3. `reduce`
+3. `reduce`（含 `row-wise softmax` / `logsumexp`）
 4. `norm`
 5. `embedding / indexing`
 6. `activation`
 7. `elementwise`
-8. `attention`
-9. `convolution`
-10. `pooling`
-11. `layout`
-12. `quantization`
-13. `fused ops`
+8. `attention`（Prefill FlashAttention + Decode Split-KV / PagedAttention + Linear Attention）
+9. `rope / position_encoding`（1D RoPE、2D / M-RoPE）
+10. `kv_cache`（Paged `reshape_and_cache` 等 KV 写入与量化原语）
+11. `moe / grouped_gemm`（`grouped_gemm`、`moe_topk_router`、`token_permute / unpermute`）
+12. `sampling & scan`（Top-K / Top-P / Min-P 无排序 Rejection Sampling、并行前缀和 `scan`）
+13. `convolution`
+14. `pooling`
+15. `resize / cv_postprocess`（Nearest / Bilinear `resize2d`、`gpu_nms`、`grid_sample`）
+16. `layout`
+17. `quantization`（Weight-Only W4A16/W8A16 与 W8A8 INT8/FP8）
+18. `fused ops`（LLM `SwiGLU` / `Residual+RMSNorm` / `QKNorm+RoPE` 与 CV `Conv2d+Bias+SiLU` 等）
 
 ## 实现原则
 
@@ -97,18 +102,23 @@ wGKernels/
 
 | 类别 | 正确性参考 | 性能对标 |
 | --- | --- | --- |
-| `gemm / gemv` | `PyTorch matmul` | `cuBLAS / cuBLASLt` |
-| `reduce` | `PyTorch` | `PyTorch` |
-| `norm` | `PyTorch` | `PyTorch` |
+| `gemm / gemv` | `PyTorch matmul` | `cuBLAS / cuBLASLt / CUTLASS` |
+| `reduce` | `PyTorch` | `PyTorch / FlashInfer` |
+| `norm` | `PyTorch` | `PyTorch / FlashInfer` |
 | `embedding / indexing` | `PyTorch` | `PyTorch` |
 | `activation` | `PyTorch` | `PyTorch` |
 | `elementwise` | `PyTorch` | `PyTorch` |
-| `attention` | `PyTorch reference attention / SDPA` | `FlashAttention` |
-| `convolution` | `PyTorch conv` | `cuDNN` |
-| `pooling` | `PyTorch max_pool2d` | `cuDNN / PyTorch` |
-| `quantization` | `PyTorch / reference implementation` | `cuBLASLt / CUTLASS` |
+| `attention` | `PyTorch reference attention / SDPA` | `FlashInfer / FlashAttention` |
+| `rope / position_encoding` | `PyTorch` | `FlashInfer` |
+| `kv_cache` | `PyTorch` | `FlashInfer` |
+| `moe / grouped_gemm` | `PyTorch` | `FlashInfer / CUTLASS` |
+| `sampling & scan` | `PyTorch topk / sort / cumsum` | `FlashInfer / CUB` |
+| `convolution` | `PyTorch conv` | `cuDNN / CUTLASS` |
+| `pooling` | `PyTorch max_pool2d / avg_pool2d` | `cuDNN / PyTorch` |
+| `resize / cv_postprocess` | `PyTorch interpolate / torchvision.ops.nms / grid_sample` | `PyTorch / TensorRT / 理论带宽` |
+| `quantization` | `PyTorch / reference implementation` | `cuBLASLt / CUTLASS / FlashInfer` |
 | `layout` | `PyTorch cat / permute / clone` | `effective bandwidth ceiling` |
-| `fused ops` | `PyTorch 组合表达式` | `PyTorch / fused reference implementation` |
+| `fused ops` | `PyTorch 组合表达式` | `FlashInfer / cuDNN / PyTorch fused` |
 
 ## 算子实现性能表
 
@@ -197,25 +207,35 @@ python3 tests/test_activation/scripts/test_activation.py --device cpu --op-name 
 
 | 类别 | 代表算子 | 当前状态 | 已实现（CPU / CUDA） | 待实现与优化重点 |
 | --- | --- | --- | --- | --- |
-| `reduce` | `sum`、`max`、`argmax`、`softmax`、`logsumexp` | `In Progress` | CPU + CUDA：`sum`、`max`、`argmax`、`softmax` | row-wise reduce、`logsumexp`、单 pass warp/block 优化 |
-| `convolution` | `conv2d`、`depthwise`、`im2col`、`implicit_gemm` | `In Progress` | CPU：`conv2d_nchw`；CUDA：`naive`、`im2col_gemm`、`direct_tiled`、`implicit_gemm` | CUTLASS / Tensor Core / SM89 分块优化与 `cuDNN` 对标 |
-| `activation` | `silu`、`sigmoid`、`exp`、`relu`、`gelu` | `In Progress` | CPU + CUDA：`silu`、`sigmoid`、`exp` | 向量化读写（`float4`）、`relu` / `gelu` |
-| `elementwise` | `add`、`sub`、`mul`、`div` | `In Progress` | CPU + CUDA：`add`、`sub`、`mul` | 向量化读写、broadcast、`div` |
-| `norm` | `batchnorm2d`、`rmsnorm`、`layernorm` | `In Progress` | CPU + CUDA：`batchnorm2d_inference_nchw`、`rmsnorm` | `layernorm`、`groupnorm`、vectorized rmsnorm |
-| `pooling` | `maxpool2d_nchw`、`avgpool2d` | `In Progress` | CPU + CUDA：`maxpool2d_nchw` | `avgpool2d`、shared memory tiling |
+| `reduce` | `sum`、`max`、`argmax`、`softmax`、`row-wise softmax`、`logsumexp` | `In Progress` | CPU + CUDA：`sum`、`max`、`argmax`、`softmax`（1D） | `row-wise softmax`、`logsumexp`、单 pass warp/block 优化 |
+| `convolution` | `conv2d`、`depthwise`、`im2col`、`implicit_gemm` | `In Progress` | CPU：`conv2d_nchw`；CUDA：`naive`、`im2col_gemm`、`direct_tiled`、`implicit_gemm` | SM89 分块/Tensor Core、CUTLASS 与 `cuDNN` 对标 |
+| `activation` | `silu`、`sigmoid`、`exp`、`relu`、`gelu` | `In Progress` | CPU + CUDA：`silu`、`sigmoid`、`exp` | `float4` 向量化读写、`relu` / `gelu` |
+| `elementwise` | `add`、`sub`、`mul`、`div` | `In Progress` | CPU + CUDA：`add`、`sub`、`mul` | `float4` 向量化读写、broadcast、`div` |
+| `norm` | `batchnorm2d`、`rmsnorm`、`layernorm` | `In Progress` | CPU + CUDA：`batchnorm2d_inference_nchw`、`rmsnorm` | `layernorm`、`groupnorm`、vectorized `rmsnorm` |
+| `pooling` | `maxpool2d_nchw`、`avgpool2d`、`global_avgpool2d` | `In Progress` | CPU + CUDA：`maxpool2d_nchw` | `avgpool2d`、`global_avgpool2d`、shared memory tiling |
 | `layout` | `concat`、`permute`、`copy_1d`、`transpose` | `In Progress` | CPU + CUDA：`concat_nchw_axis1`、`permute_nchw_to_nhwc`、`permute_nhwc_to_nchw`、`copy_1d` | shared memory bank-conflict-free `transpose` |
 | `embedding / indexing` | `embedding`、`slice_1d`、`gather_1d`、`topk_1d`、`sort_1d` | `In Progress` | CPU + CUDA：`embedding`、`slice_1d`、`gather_1d`、`topk_1d`、`sort_1d` | 并行 bitonic/radix `sort_1d` 与块级 `topk_1d` |
-| `gemm / matmul` | `sgemm`、`hgemm`、`batched gemm` | `In Progress` | CPU：`sgemm` | CUDA shared tiling / SM89 Tensor Core、`cuBLAS` 对标 |
-| `attention` | `self_attention`、`flash attention` | `In Progress` | CPU：`self_attention` | CUDA standard / online-softmax tiled flash attention |
-| `gemv` | `sgemv`、`batched gemv` | `Not Started` | - | CPU + CUDA warp-reduce `sgemv` |
-| `quantization` | `quantize`、`dequantize`、`int8 gemm`、`fp8 ops` | `Not Started` | - | `quantize`、`dequantize`、`int8 gemm`、`fp8 ops` |
-| `fused ops` | `bias+relu`、`bias+gelu`、`residual+rmsnorm` | `Not Started` | - | `bias+relu`、`bias+gelu`、`residual+rmsnorm` |
+| `gemm / matmul` | `sgemm`、`hgemm`、`bf16 gemm`、`batched gemm` | `In Progress` | CPU：`sgemm` | CUDA Core Tiled SGEMM -> SM89 Tensor Core `hgemm`、`cuBLAS` 对标 |
+| `attention` | `self_attention`、Prefill `FlashAttention`、Decode `Split-KV/PagedAttention`、Linear Attention | `In Progress` | CPU：`self_attention` | CUDA standard / Prefill FlashAttention / Decode Split-KV PagedAttention、Linear Attention（Gated DeltaNet） |
+| `gemv` | `sgemv`、`hgemv`、`batched gemv` | `Not Started` | - | CPU + CUDA warp-reduce `sgemv` / `hgemv` |
+| `rope / position_encoding` | `rope_1d`、`rope_2d`、`mrope` | `Not Started` | - | CPU + CUDA 原地 `rope`、多模态 `2D / M-RoPE` |
+| `kv_cache` | `reshape_and_cache`（Paged KV NHD/HND） | `Not Started` | - | Paged KV Cache 写入与 fp16/bf16/fp8 转换 |
+| `moe / grouped_gemm` | `grouped_gemm`、`moe_topk_router`、`token_permute / unpermute` | `Not Started` | - | 变长 $M$ `grouped_gemm`、MoE Dispatch/Combine |
+| `sampling & scan` | `topk_topp_sampling`、`min_p_sampling`、`prefix_sum (scan)` | `Not Started` | - | 并行 Blelloch/Decoupled Lookback `scan`、FlashInfer 风格无排序 Rejection Sampling |
+| `resize / cv_postprocess` | `resize2d (nearest / bilinear)`、`gpu_nms`、`grid_sample` | `Not Started` | - | YOLOX/分割上采样插值、Bitmask `gpu_nms`、`grid_sample` |
+| `quantization` | W4A16/W8A16（Weight-Only）、W8A8（INT8/FP8）、`quantize/dequantize` | `Not Started` | - | Decode 访存受限 W4A16 GEMV 与 Prefill Tensor Core W8A8/FP8 GEMM |
+| `fused ops` | LLM（`SwiGLU`、`Residual+RMSNorm`、`QKNorm+RoPE`）、CV（`Conv2d+Bias+SiLU`、`Bias+ReLU/GELU`） | `Not Started` | - | 带宽受限高收益融合算子，对标 `FlashInfer / PyTorch` |
 
-## 后续计划
+## 后续计划（P0 / P1 / P2 梯队路线）
 
-- 优先补齐 CUDA `gemm`、`gemv`、`attention` baseline 并进入 SM89 性能优化
-- 为每类算子补齐 C++ benchmark driver 与 NCU profiling 分析
-- 推进 CUTLASS 与 CUDA Core / Tensor Core 实现的横向对标
+全仓库接口将同步补齐 **横切基础能力**：将 `FP16 / BF16`（及量化所需 `FP8 / INT8`）作为一等公民接入 C++/CUDA 核函数与零拷贝 Python 绑定。算子按三梯队聚焦推进：
+
+- **P0（核心王牌 — 卷到 SM89 屋顶线，配齐 C++/CUDA benchmark + NCU 完整分析，对标 cuBLAS / FlashInfer / CUTLASS / cuDNN）**：
+  `GEMM (SGEMM / HGEMM Tensor Core)`、`GEMV`、`Attention (Prefill FlashAttention + Decode Split-KV PagedAttention)`、`Reduce / Row-wise Softmax / RMSNorm`、`Conv2d (Implicit GEMM / Tensor Core)`、`Transpose (Bank-conflict-free)`
+- **P1（高频刚需 — 补齐 CV + LLM Serving 完整拼图）**：
+  `RoPE (1D / 2D / M-RoPE)`、`Paged KV Cache (reshape_and_cache)`、`Fused SwiGLU`、`Fused Residual+RMSNorm`、`Resize2d (Nearest/Bilinear)`、`Scan (Prefix Sum)`、`Top-K / Top-P / Min-P Sampling`
+- **P2（高阶差异化加分项）**：
+  `Grouped GEMM & MoE Permute/Unpermute`、`Quantization (W4A16 / W8A8 / FP8)`、`GPU Bitmask NMS / GridSample`、`Linear Attention (Gated DeltaNet) + Causal Conv1d`、`Conv2d + Bias + SiLU`、`AvgPool2d / Global AvgPool2d`
 
 ## 维护方式
 
