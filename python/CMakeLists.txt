@@ -75,6 +75,7 @@ if(WGKERNEL_ENABLE_CUDA)
         wgkernel_cuda_pooling
         wgkernel_cuda_kv_cache
         wgkernel_cuda_rope
+        wgkernel_cuda_sampling
     )
 
     pybind11_add_module(wgkernel_cuda

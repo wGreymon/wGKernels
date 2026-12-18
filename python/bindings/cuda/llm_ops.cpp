@@ -5,6 +5,7 @@
 #include "cuda/kv_cache.hpp"
 #include "cuda/moe.hpp"
 #include "cuda/rope.hpp"
+#include "cuda/sampling.hpp"
 
 #include <cstdint>
 #include <stdexcept>
@@ -444,6 +445,59 @@ py::object py_grouped_sgemm(
     return outputs;
 }
 
+py::object py_prefix_sum_1d(const py::object& input_obj, const bool exclusive) {
+    const py::object input = require_tensor(input_obj, "input", true, "float32", 1);
+    const std::int64_t numel = tensor_numel(input);
+    py::object output = make_empty_like(input);
+
+    const std::size_t ws_bytes = wgkernel::cuda::prefix_sum_1d_workspace_size(numel);
+    py::object workspace = make_cuda_workspace(ws_bytes, input);
+    void* ws_ptr = ws_bytes > 0 ? static_cast<void*>(tensor_data_ptr<std::uint8_t>(workspace)) : nullptr;
+
+    const cudaError_t status = wgkernel::cuda::prefix_sum_1d(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<float>(output),
+        numel,
+        ws_ptr,
+        ws_bytes,
+        exclusive,
+        current_cuda_stream(input));
+    check_cuda_status(status, "prefix_sum_1d");
+    return output;
+}
+
+py::object py_topk_topp_sampling(
+    const py::object& probs_obj,
+    const py::object& uniform_samples_obj,
+    const std::int64_t top_k,
+    const double top_p) {
+    const py::object probs = require_tensor(probs_obj, "probs", true, "float32", 2);
+    const py::object uniform_samples = require_tensor(uniform_samples_obj, "uniform_samples", true, "float32", 1);
+    require_same_device(probs, uniform_samples, "topk_topp_sampling");
+
+    const std::int64_t batch = probs.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t vocab_size = probs.attr("size")(1).cast<std::int64_t>();
+    if (uniform_samples.attr("size")(0).cast<std::int64_t>() != batch) {
+        throw std::invalid_argument("topk_topp_sampling: uniform_samples length must equal batch size");
+    }
+    if (vocab_size <= 0 || vocab_size > 4096 || top_k < 0 || top_p <= 0.0 || top_p > 1.0) {
+        throw std::invalid_argument("topk_topp_sampling: invalid vocab_size (<= 4096), top_k (>= 0), or top_p in (0, 1]");
+    }
+
+    py::object output_ids = make_empty_tensor({batch}, probs.attr("device"), "int64");
+    const cudaError_t status = wgkernel::cuda::topk_topp_sampling(
+        tensor_data_ptr<float>(probs),
+        tensor_data_ptr<float>(uniform_samples),
+        tensor_data_ptr<std::int64_t>(output_ids),
+        batch,
+        vocab_size,
+        top_k,
+        static_cast<float>(top_p),
+        current_cuda_stream(probs));
+    check_cuda_status(status, "topk_topp_sampling");
+    return output_ids;
+}
+
 }  // namespace
 
 void register_llm_ops(py::module_& m, std::vector<std::string>& ops) {
@@ -487,7 +541,22 @@ void register_llm_ops(py::module_& m, std::vector<std::string>& ops) {
     ops.insert(
         ops.end(),
         {"self_attention", "paged_attention_decode", "linear_attention", "rope_1d", "rope_2d", "reshape_and_cache",
-         "moe_topk_router", "moe_token_permute", "moe_token_unpermute", "grouped_sgemm"});
+         "moe_topk_router", "moe_token_permute", "moe_token_unpermute", "grouped_sgemm",
+         "prefix_sum_1d", "topk_topp_sampling"});
+    m.def(
+        "prefix_sum_1d",
+        &py_prefix_sum_1d,
+        "input"_a,
+        "exclusive"_a = false,
+        "1D inclusive/exclusive prefix sum (Blelloch/Hillis-Steele multi-level scan)");
+    m.def(
+        "topk_topp_sampling",
+        &py_topk_topp_sampling,
+        "probs"_a,
+        "uniform_samples"_a,
+        "top_k"_a = 0,
+        "top_p"_a = 1.0,
+        "Combined Top-K and Top-P (nucleus) sampling on CUDA float32 probabilities");
     m.def(
         "moe_topk_router",
         &py_moe_topk_router,
