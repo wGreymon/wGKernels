@@ -2,6 +2,7 @@
 #include "register_ops.hpp"
 
 #include "cuda/convolution.hpp"
+#include "cuda/quantization.hpp"
 #include "cuda/resize.hpp"
 
 #include <cuda_runtime.h>
@@ -184,6 +185,124 @@ py::object py_nms_2d(
     return kept_indices.attr("narrow")(0, 0, kept_count).attr("contiguous")();
 }
 
+py::object py_quantize_per_tensor_int8(const py::object& input_obj, const double scale) {
+    const py::object input = require_tensor(input_obj, "input", true, "float32");
+    if (scale <= 0.0) {
+        throw std::invalid_argument("quantize_per_tensor_int8: scale must be positive");
+    }
+    py::object output = make_empty_tensor(tensor_shape(input), input.attr("device"), "int8");
+    const cudaError_t status = wgkernel::cuda::quantize_per_tensor_int8(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<std::int8_t>(output),
+        tensor_numel(input),
+        static_cast<float>(scale),
+        current_cuda_stream(input));
+    check_cuda_status(status, "quantize_per_tensor_int8");
+    return output;
+}
+
+py::object py_dequantize_per_tensor_int8(const py::object& input_obj, const double scale) {
+    const py::object input = require_tensor(input_obj, "input", true, "int8");
+    if (scale <= 0.0) {
+        throw std::invalid_argument("dequantize_per_tensor_int8: scale must be positive");
+    }
+    py::object output = make_empty_tensor(tensor_shape(input), input.attr("device"), "float32");
+    const cudaError_t status = wgkernel::cuda::dequantize_per_tensor_int8(
+        tensor_data_ptr<std::int8_t>(input),
+        tensor_data_ptr<float>(output),
+        tensor_numel(input),
+        static_cast<float>(scale),
+        current_cuda_stream(input));
+    check_cuda_status(status, "dequantize_per_tensor_int8");
+    return output;
+}
+
+py::tuple py_quantize_per_token_int8(const py::object& input_obj) {
+    const py::object input = require_tensor(input_obj, "input", true, "float32", 2);
+    const std::int64_t num_tokens = input.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t hidden_dim = input.attr("size")(1).cast<std::int64_t>();
+    if (num_tokens <= 0 || hidden_dim <= 0) {
+        throw std::invalid_argument("quantize_per_token_int8: input shape must be positive");
+    }
+    py::object output = make_empty_tensor({num_tokens, hidden_dim}, input.attr("device"), "int8");
+    py::object scales = make_empty_tensor({num_tokens}, input.attr("device"), "float32");
+    const cudaError_t status = wgkernel::cuda::quantize_per_token_int8(
+        tensor_data_ptr<float>(input),
+        tensor_data_ptr<std::int8_t>(output),
+        tensor_data_ptr<float>(scales),
+        num_tokens,
+        hidden_dim,
+        current_cuda_stream(input));
+    check_cuda_status(status, "quantize_per_token_int8");
+    return py::make_tuple(output, scales);
+}
+
+py::object py_w8a8_gemm(
+    const py::object& act_int8_obj,
+    const py::object& weight_int8_obj,
+    const py::object& act_scales_obj,
+    const py::object& weight_scales_obj) {
+    const py::object act_int8 = require_tensor(act_int8_obj, "act_int8", true, "int8", 2);
+    const py::object weight_int8 = require_tensor(weight_int8_obj, "weight_int8", true, "int8", 2);
+    const py::object act_scales = require_tensor(act_scales_obj, "act_scales", true, "float32", 1);
+    const py::object weight_scales = require_tensor(weight_scales_obj, "weight_scales", true, "float32", 1);
+
+    require_same_device(act_int8, weight_int8, "w8a8_gemm");
+    require_same_device(act_int8, act_scales, "w8a8_gemm");
+    require_same_device(act_int8, weight_scales, "w8a8_gemm");
+
+    const std::int64_t m = act_int8.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t k = act_int8.attr("size")(1).cast<std::int64_t>();
+    const std::int64_t n = weight_int8.attr("size")(0).cast<std::int64_t>();
+    if (weight_int8.attr("size")(1).cast<std::int64_t>() != k ||
+        act_scales.attr("size")(0).cast<std::int64_t>() != m ||
+        weight_scales.attr("size")(0).cast<std::int64_t>() != n) {
+        throw std::invalid_argument("w8a8_gemm: shape mismatch across act [M,K], weight [N,K], scales [M], [N]");
+    }
+
+    py::object output = make_empty_tensor({m, n}, act_int8.attr("device"), "float32");
+    const cudaError_t status = wgkernel::cuda::w8a8_gemm(
+        tensor_data_ptr<std::int8_t>(act_int8),
+        tensor_data_ptr<std::int8_t>(weight_int8),
+        tensor_data_ptr<float>(act_scales),
+        tensor_data_ptr<float>(weight_scales),
+        tensor_data_ptr<float>(output),
+        m, n, k,
+        current_cuda_stream(act_int8));
+    check_cuda_status(status, "w8a8_gemm");
+    return output;
+}
+
+py::object py_w8a16_gemv(
+    const py::object& x_fp16_obj,
+    const py::object& weight_int8_obj,
+    const py::object& weight_scales_obj) {
+    const py::object x_fp16 = require_tensor(x_fp16_obj, "x_fp16", true, "float16", 1);
+    const py::object weight_int8 = require_tensor(weight_int8_obj, "weight_int8", true, "int8", 2);
+    const py::object weight_scales = require_tensor(weight_scales_obj, "weight_scales", true, "float32", 1);
+
+    require_same_device(x_fp16, weight_int8, "w8a16_gemv");
+    require_same_device(x_fp16, weight_scales, "w8a16_gemv");
+
+    const std::int64_t k = x_fp16.attr("size")(0).cast<std::int64_t>();
+    const std::int64_t n = weight_int8.attr("size")(0).cast<std::int64_t>();
+    if (weight_int8.attr("size")(1).cast<std::int64_t>() != k ||
+        weight_scales.attr("size")(0).cast<std::int64_t>() != n) {
+        throw std::invalid_argument("w8a16_gemv: shape mismatch across x [K], weight [N,K], weight_scales [N]");
+    }
+
+    py::object output = make_empty_tensor({n}, x_fp16.attr("device"), "float16");
+    const cudaError_t status = wgkernel::cuda::w8a16_gemv(
+        tensor_data_ptr<void>(x_fp16),
+        tensor_data_ptr<std::int8_t>(weight_int8),
+        tensor_data_ptr<float>(weight_scales),
+        tensor_data_ptr<void>(output),
+        n, k,
+        current_cuda_stream(x_fp16));
+    check_cuda_status(status, "w8a16_gemv");
+    return output;
+}
+
 }  // namespace
 
 void register_cv_and_ext_ops(py::module_& m, std::vector<std::string>& ops) {
@@ -233,7 +352,41 @@ void register_cv_and_ext_ops(py::module_& m, std::vector<std::string>& ops) {
         "2D greedy Non-Maximum Suppression returning kept indices");
     ops.insert(
         ops.end(),
-        {"conv2d_nchw", "resize2d_nearest_nchw", "resize2d_bilinear_nchw", "grid_sample_nchw", "nms_2d"});
+        {"conv2d_nchw", "resize2d_nearest_nchw", "resize2d_bilinear_nchw", "grid_sample_nchw", "nms_2d",
+         "quantize_per_tensor_int8", "dequantize_per_tensor_int8", "quantize_per_token_int8",
+         "w8a8_gemm", "w8a16_gemv"});
+    m.def(
+        "quantize_per_tensor_int8",
+        &py_quantize_per_tensor_int8,
+        "input"_a,
+        "scale"_a,
+        "Symmetric per-tensor INT8 quantization");
+    m.def(
+        "dequantize_per_tensor_int8",
+        &py_dequantize_per_tensor_int8,
+        "input"_a,
+        "scale"_a,
+        "Symmetric per-tensor INT8 dequantization to float32");
+    m.def(
+        "quantize_per_token_int8",
+        &py_quantize_per_token_int8,
+        "input"_a,
+        "Dynamic per-token symmetric INT8 quantization returning (int8_tensor, scales)");
+    m.def(
+        "w8a8_gemm",
+        &py_w8a8_gemm,
+        "act_int8"_a,
+        "weight_int8"_a,
+        "act_scales"_a,
+        "weight_scales"_a,
+        "W8A8 INT8 GEMM (act[M,K] @ weight[N,K]^T) with per-token and per-channel dequantization");
+    m.def(
+        "w8a16_gemv",
+        &py_w8a16_gemv,
+        "x_fp16"_a,
+        "weight_int8"_a,
+        "weight_scales"_a,
+        "W8A16 weight-only INT8 GEMV (x_fp16[K] @ weight_int8[N,K]^T)");
 }
 
 }  // namespace wgkernel::py_bindings
