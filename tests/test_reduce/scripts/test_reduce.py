@@ -23,6 +23,8 @@ OP_TO_ATTR = {
     "max": "reduce_max",
     "argmax": "reduce_argmax",
     "softmax": "softmax",
+    "row_softmax": "row_softmax",
+    "logsumexp": "logsumexp",
 }
 
 QUICK_CASES = [
@@ -39,19 +41,30 @@ LARGE_CASES = [
     {"name": "large_64m", "numel": 67_108_864, "seed": 47, "dist": "uniform"},
 ]
 
+ROW_QUICK_CASES = [
+    {"name": "tiny_1d", "shape": (1,), "seed": 3, "dist": "uniform"},
+    {"name": "neg_row", "shape": (7, 31), "seed": 7, "dist": "negative"},
+    {"name": "rank3_odd", "shape": (3, 17, 513), "seed": 11, "dist": "uniform"},
+]
 
-def make_input(case: dict, device_name: str) -> torch.Tensor:
+ROW_LARGE_CASES = [
+    {"name": "llm_vocab_sample", "shape": (16, 4096), "seed": 23, "dist": "uniform"},
+    {"name": "llm_seq_row", "shape": (8, 512, 2048), "seed": 31, "dist": "uniform"},
+]
+
+
+def make_input(shape: tuple[int, ...], seed: int, dist: str, device_name: str) -> torch.Tensor:
     device = torch_device(device_name)
-    generator = torch.Generator(device=device).manual_seed(case["seed"])
-    tensor = torch.empty(case["numel"], device=device, dtype=torch.float32)
-    if case["dist"] == "negative":
+    generator = torch.Generator(device=device).manual_seed(seed)
+    tensor = torch.empty(shape, device=device, dtype=torch.float32)
+    if dist == "negative":
         return tensor.uniform_(-10.0, -0.1, generator=generator)
     return tensor.uniform_(-1.0, 1.0, generator=generator)
 
 
-def test_one_reduce(wgk, op_name: str, case: dict, device_name: str, profile: bool) -> None:
-    print(f"   op {op_name:<8} case={case['name']} numel={case['numel']} seed={case['seed']}")
-    values = make_input(case, device_name)
+def test_one_scalar_or_1d_reduce(wgk, op_name: str, case: dict, device_name: str, profile: bool) -> None:
+    print(f"   op {op_name:<12} case={case['name']} numel={case['numel']} seed={case['seed']}")
+    values = make_input((case["numel"],), case["seed"], case["dist"], device_name)
 
     if op_name == "sum":
         actual = float(wgk.reduce_sum(values))
@@ -84,18 +97,42 @@ def test_one_reduce(wgk, op_name: str, case: dict, device_name: str, profile: bo
     maybe_print_benchmark(profile, torch_fn, wgk_fn, device_name)
 
 
+def test_one_row_reduce(wgk, op_name: str, case: dict, device_name: str, profile: bool) -> None:
+    print(f"   op {op_name:<12} case={case['name']} shape={case['shape']} seed={case['seed']}")
+    values = make_input(case["shape"], case["seed"], case["dist"], device_name)
+
+    if op_name == "row_softmax":
+        torch_fn = lambda: torch.softmax(values, dim=-1)
+        wgk_fn = lambda: wgk.row_softmax(values)
+    elif op_name == "logsumexp":
+        torch_fn = lambda: torch.logsumexp(values, dim=-1)
+        wgk_fn = lambda: wgk.logsumexp(values)
+    else:
+        raise ValueError(f"unsupported row reduce op: {op_name}")
+
+    expected = torch_fn()
+    actual = wgk_fn()
+    assert_allclose(op_name, actual, expected, atol=1e-5, rtol=1e-5)
+    maybe_print_benchmark(profile, torch_fn, wgk_fn, device_name)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     add_common_arguments(parser, OP_TO_ATTR.keys())
     args = parser.parse_args()
 
     wgk = load_wgkernel(args.module_dir, args.device)
-    cases = QUICK_CASES if args.quick else (QUICK_CASES + LARGE_CASES)
+    scalar_cases = QUICK_CASES if args.quick else (QUICK_CASES + LARGE_CASES)
+    row_cases = ROW_QUICK_CASES if args.quick else (ROW_QUICK_CASES + ROW_LARGE_CASES)
     ops = resolve_ops(wgk, args.op_name, OP_TO_ATTR)
 
     print(f"Testing reduce ({args.op_name}) on {args.device}")
     for op_name in ops:
-        for case in cases:
-            test_one_reduce(wgk, op_name, case, args.device, args.profile)
+        if op_name in {"row_softmax", "logsumexp"}:
+            for case in row_cases:
+                test_one_row_reduce(wgk, op_name, case, args.device, args.profile)
+        else:
+            for case in scalar_cases:
+                test_one_scalar_or_1d_reduce(wgk, op_name, case, args.device, args.profile)
 
     print("\033[92mTest passed!\033[0m\n")

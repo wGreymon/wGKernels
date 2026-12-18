@@ -22,6 +22,7 @@ OP_TO_ATTR = {
     "embedding": "embedding",
     "slice_1d": "slice_1d",
     "gather_1d": "gather_1d",
+    "scatter_1d": "scatter_1d",
     "topk_1d": "topk_1d",
     "sort_1d": "sort_1d",
 }
@@ -111,6 +112,29 @@ def test_gather_1d(wgk, device_name: str, quick: bool, profile: bool) -> None:
         )
 
 
+def test_scatter_1d(wgk, device_name: str, quick: bool, profile: bool) -> None:
+    cases = [
+        {"name": "single", "seed": 2, "dst_numel": 1, "src_numel": 1},
+        {"name": "small_unique", "seed": 9, "dst_numel": 128, "src_numel": 37},
+    ]
+    if not quick:
+        cases.append({"name": "large", "seed": 21, "dst_numel": 1_048_576, "src_numel": 262_144})
+
+    device = torch_device(device_name)
+    for case in cases:
+        print(f"   op scatter_1d case={case['name']} dst={case['dst_numel']} src={case['src_numel']}")
+        gen = torch.Generator(device=device).manual_seed(case["seed"])
+        dst = torch.randn(case["dst_numel"], device=device, generator=gen)
+        indices = torch.randperm(case["dst_numel"], device=device, generator=gen, dtype=torch.int64)[: case["src_numel"]]
+        src = torch.randn(case["src_numel"], device=device, generator=gen)
+        expected = dst.scatter(0, indices, src)
+        actual = wgk.scatter_1d(dst, indices, src)
+        assert_allclose("scatter_1d", actual, expected, atol=0.0, rtol=0.0)
+        maybe_print_benchmark(
+            profile, lambda: dst.scatter(0, indices, src), lambda: wgk.scatter_1d(dst, indices, src), device_name
+        )
+
+
 def test_topk_1d(wgk, device_name: str, quick: bool, profile: bool) -> None:
     cases = [
         {"name": "single", "seed": 3, "numel": 1, "k": 1, "all_negative": False, "ties": False},
@@ -176,6 +200,7 @@ TEST_FUNCS = {
     "embedding": test_embedding,
     "slice_1d": test_slice_1d,
     "gather_1d": test_gather_1d,
+    "scatter_1d": test_scatter_1d,
     "topk_1d": test_topk_1d,
     "sort_1d": test_sort_1d,
 }

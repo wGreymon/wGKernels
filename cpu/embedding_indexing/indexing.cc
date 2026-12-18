@@ -123,4 +123,28 @@ void sort_1d(
     }
 }
 
+void scatter_1d(
+    const float* dst,
+    const std::int64_t dst_numel,
+    const std::int64_t* indices,
+    const float* src,
+    float* output,
+    const std::int64_t src_numel) {
+    if (dst == nullptr || indices == nullptr || src == nullptr || output == nullptr) {
+        throw std::invalid_argument("dst, indices, src and output must not be null");
+    }
+    if (dst_numel <= 0 || src_numel <= 0) {
+        throw std::invalid_argument("scatter_1d sizes must be positive");
+    }
+
+    std::copy_n(dst, dst_numel, output);
+    for (std::int64_t i = 0; i < src_numel; ++i) {
+        const std::int64_t dst_idx = indices[i];
+        if (dst_idx < 0 || dst_idx >= dst_numel) {
+            throw std::out_of_range("scatter_1d index is out of range");
+        }
+        output[dst_idx] = src[i];
+    }
+}
+
 }  // namespace wgkernel::cpu

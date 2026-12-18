@@ -104,4 +104,22 @@ void copy_1d(const float* input, float* output, const std::int64_t numel) {
     std::copy_n(input, numel, output);
 }
 
+void transpose_2d(
+    const float* input,
+    float* output,
+    const std::int64_t rows,
+    const std::int64_t cols) {
+    if (input == nullptr || output == nullptr) {
+        throw std::invalid_argument("input and output must not be null");
+    }
+    if (rows <= 0 || cols <= 0) {
+        throw std::invalid_argument("transpose_2d dimensions must be positive");
+    }
+    for (std::int64_t row = 0; row < rows; ++row) {
+        for (std::int64_t col = 0; col < cols; ++col) {
+            output[col * rows + row] = input[row * cols + col];
+        }
+    }
+}
+
 }  // namespace wgkernel::cpu

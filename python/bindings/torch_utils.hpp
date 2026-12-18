@@ -3,10 +3,6 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
-#ifdef WGKERNEL_WITH_CUDA
-#include <cuda_runtime.h>
-#endif
-
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -84,6 +80,18 @@ inline py::object require_tensor(
     }
 
     return tensor;
+}
+
+inline py::object require_optional_tensor(
+    const py::object& obj,
+    const char* name,
+    const bool require_cuda,
+    const char* dtype_name,
+    const int expected_ndim = -1) {
+    if (obj.is_none()) {
+        return py::none();
+    }
+    return require_tensor(obj, name, require_cuda, dtype_name, expected_ndim);
 }
 
 inline void require_same_device(const py::handle& a, const py::handle& b, const char* op_name) {
@@ -179,20 +187,18 @@ inline Conv2dParams validate_conv2d(
         throw std::invalid_argument("conv2d_nchw output spatial dimensions must be positive");
     }
 
-    if (!bias_obj.is_none()) {
-        p.bias = require_tensor(bias_obj, "bias", require_cuda, "float32", 1);
+    p.bias = require_optional_tensor(bias_obj, "bias", require_cuda, "float32", 1);
+    if (!p.bias.is_none()) {
         require_same_device(p.input, p.bias, "conv2d_nchw");
         if (p.bias.attr("size")(0).cast<int>() != p.c_out) {
             throw std::invalid_argument("conv2d_nchw bias length must equal c_out");
         }
-    } else {
-        p.bias = py::none();
     }
 
     return p;
 }
 
-struct MaxPool2dParams {
+struct Pool2dParams {
     int n = 0;
     int c = 0;
     int h_in = 0;
@@ -202,7 +208,7 @@ struct MaxPool2dParams {
     py::object input;
 };
 
-inline MaxPool2dParams validate_maxpool2d(
+inline Pool2dParams validate_pool2d(
     const py::object& input_obj,
     const int k_h,
     const int k_w,
@@ -210,14 +216,15 @@ inline MaxPool2dParams validate_maxpool2d(
     const int stride_w,
     const int pad_h,
     const int pad_w,
-    const bool require_cuda) {
-    MaxPool2dParams p;
+    const bool require_cuda,
+    const char* op_name) {
+    Pool2dParams p;
     p.input = require_tensor(input_obj, "input", require_cuda, "float32", 4);
     if (k_h <= 0 || k_w <= 0 || stride_h <= 0 || stride_w <= 0) {
-        throw std::invalid_argument("maxpool2d_nchw kernel size and stride must be positive");
+        throw std::invalid_argument(std::string(op_name) + " kernel size and stride must be positive");
     }
     if (pad_h < 0 || pad_w < 0) {
-        throw std::invalid_argument("maxpool2d_nchw padding must be non-negative");
+        throw std::invalid_argument(std::string(op_name) + " padding must be non-negative");
     }
 
     p.n = p.input.attr("size")(0).cast<int>();
@@ -228,7 +235,7 @@ inline MaxPool2dParams validate_maxpool2d(
     p.h_out = (p.h_in + 2 * pad_h - k_h) / stride_h + 1;
     p.w_out = (p.w_in + 2 * pad_w - k_w) / stride_w + 1;
     if (p.h_out <= 0 || p.w_out <= 0) {
-        throw std::invalid_argument("maxpool2d_nchw output shape must be positive");
+        throw std::invalid_argument(std::string(op_name) + " output shape must be positive");
     }
     return p;
 }
@@ -296,31 +303,92 @@ inline RmsNormParams validate_rmsnorm(
     return p;
 }
 
-#ifdef WGKERNEL_WITH_CUDA
+struct LayerNormParams {
+    std::int64_t outer_size = 0;
+    std::int64_t hidden_size = 0;
+    py::object input;
+    py::object weight;
+    py::object bias;
+};
 
-inline cudaStream_t current_cuda_stream(const py::handle& tensor) {
-    const py::module_ torch = py::module_::import("torch");
-    const py::object stream = torch.attr("cuda").attr("current_stream")(tensor.attr("device"));
-    const auto stream_ptr = stream.attr("cuda_stream").cast<std::uintptr_t>();
-    return reinterpret_cast<cudaStream_t>(stream_ptr);
-}
-
-inline void check_cuda_status(const cudaError_t status, const char* what) {
-    if (status != cudaSuccess) {
-        throw std::runtime_error(std::string(what) + ": " + cudaGetErrorString(status));
+inline LayerNormParams validate_layernorm(
+    const py::object& input_obj,
+    const py::object& weight_obj,
+    const py::object& bias_obj,
+    const float eps,
+    const bool require_cuda) {
+    LayerNormParams p;
+    p.input = require_tensor(input_obj, "input", require_cuda, "float32");
+    if (eps < 0.0F) {
+        throw std::invalid_argument("layernorm eps must be non-negative");
     }
-}
 
-inline py::object make_cuda_workspace(const std::size_t bytes, const py::handle& like_tensor) {
-    if (bytes == 0) {
-        return py::none();
+    const std::vector<std::int64_t> shape = tensor_shape(p.input);
+    p.hidden_size = shape.back();
+    p.outer_size = tensor_numel(p.input) / p.hidden_size;
+
+    p.weight = require_optional_tensor(weight_obj, "weight", require_cuda, "float32", 1);
+    if (!p.weight.is_none()) {
+        require_same_device(p.input, p.weight, "layernorm");
+        if (tensor_numel(p.weight) != p.hidden_size) {
+            throw std::invalid_argument("layernorm weight length must equal input.shape[-1]");
+        }
     }
-    return make_empty_tensor(
-        {static_cast<std::int64_t>(bytes)},
-        like_tensor.attr("device"),
-        "uint8");
+
+    p.bias = require_optional_tensor(bias_obj, "bias", require_cuda, "float32", 1);
+    if (!p.bias.is_none()) {
+        require_same_device(p.input, p.bias, "layernorm");
+        if (tensor_numel(p.bias) != p.hidden_size) {
+            throw std::invalid_argument("layernorm bias length must equal input.shape[-1]");
+        }
+    }
+    return p;
 }
 
-#endif  // WGKERNEL_WITH_CUDA
+struct GroupNormParams {
+    int n = 0;
+    int c = 0;
+    int h = 0;
+    int w = 0;
+    py::object input;
+    py::object weight;
+    py::object bias;
+};
+
+inline GroupNormParams validate_groupnorm(
+    const py::object& input_obj,
+    const int num_groups,
+    const py::object& weight_obj,
+    const py::object& bias_obj,
+    const float eps,
+    const bool require_cuda) {
+    GroupNormParams p;
+    p.input = require_tensor(input_obj, "input", require_cuda, "float32", 4);
+    p.n = p.input.attr("size")(0).cast<int>();
+    p.c = p.input.attr("size")(1).cast<int>();
+    p.h = p.input.attr("size")(2).cast<int>();
+    p.w = p.input.attr("size")(3).cast<int>();
+
+    if (num_groups <= 0 || p.c % num_groups != 0 || eps < 0.0F) {
+        throw std::invalid_argument("groupnorm requires positive num_groups dividing channels and eps >= 0");
+    }
+
+    p.weight = require_optional_tensor(weight_obj, "weight", require_cuda, "float32", 1);
+    if (!p.weight.is_none()) {
+        require_same_device(p.input, p.weight, "groupnorm");
+        if (p.weight.attr("size")(0).cast<int>() != p.c) {
+            throw std::invalid_argument("groupnorm weight length must equal input channels");
+        }
+    }
+
+    p.bias = require_optional_tensor(bias_obj, "bias", require_cuda, "float32", 1);
+    if (!p.bias.is_none()) {
+        require_same_device(p.input, p.bias, "groupnorm");
+        if (p.bias.attr("size")(0).cast<int>() != p.c) {
+            throw std::invalid_argument("groupnorm bias length must equal input channels");
+        }
+    }
+    return p;
+}
 
 }  // namespace wgkernel::py_utils

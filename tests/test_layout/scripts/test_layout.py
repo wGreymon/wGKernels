@@ -22,6 +22,7 @@ OP_TO_ATTR = {
     "permute_nchw_to_nhwc": "permute_nchw_to_nhwc",
     "permute_nhwc_to_nchw": "permute_nhwc_to_nchw",
     "copy_1d": "copy_1d",
+    "transpose_2d": "transpose_2d",
 }
 
 
@@ -106,11 +107,31 @@ def test_copy_1d(wgk, device_name: str, quick: bool, profile: bool) -> None:
         maybe_print_benchmark(profile, lambda: x.clone(), lambda: wgk.copy_1d(x), device_name)
 
 
+def test_transpose_2d(wgk, device_name: str, quick: bool, profile: bool) -> None:
+    cases = [
+        {"name": "tiny_1x1", "seed": 5, "rows": 1, "cols": 1},
+        {"name": "non_square", "seed": 17, "rows": 37, "cols": 73},
+    ]
+    if not quick:
+        cases.append({"name": "large_4k", "seed": 41, "rows": 2048, "cols": 4096})
+
+    device = torch_device(device_name)
+    for case in cases:
+        print(f"   op transpose_2d case={case['name']} shape=({case['rows']},{case['cols']})")
+        gen = torch.Generator(device=device).manual_seed(case["seed"])
+        x = torch.randn(case["rows"], case["cols"], device=device, generator=gen)
+        expected = x.t().contiguous()
+        actual = wgk.transpose_2d(x)
+        assert_allclose("transpose_2d", actual, expected, atol=0.0, rtol=0.0)
+        maybe_print_benchmark(profile, lambda: x.t().contiguous(), lambda: wgk.transpose_2d(x), device_name)
+
+
 TEST_FUNCS = {
     "concat_nchw_axis1": test_concat_nchw_axis1,
     "permute_nchw_to_nhwc": test_permute_nchw_to_nhwc,
     "permute_nhwc_to_nchw": test_permute_nhwc_to_nchw,
     "copy_1d": test_copy_1d,
+    "transpose_2d": test_transpose_2d,
 }
 
 

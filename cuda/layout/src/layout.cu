@@ -92,6 +92,21 @@ __global__ void copy_1d_kernel(const float* input, float* output, const std::int
     }
 }
 
+__global__ void transpose_2d_kernel(
+    const float* input,
+    float* output,
+    const std::int64_t rows,
+    const std::int64_t cols,
+    const std::int64_t total) {
+    const std::int64_t index = detail::global_thread_id_1d();
+    if (index >= total) {
+        return;
+    }
+    const std::int64_t col = index % cols;
+    const std::int64_t row = index / cols;
+    output[col * rows + row] = input[index];
+}
+
 }  // namespace
 
 cudaError_t concat_nchw_axis1(
@@ -152,6 +167,21 @@ cudaError_t copy_1d(const float* input, float* output, const std::int64_t numel,
         return cudaErrorInvalidValue;
     }
     copy_1d_kernel<<<detail::launch_blocks_1d(numel), detail::kDefaultBlockSize, 0, stream>>>(input, output, numel);
+    return cudaGetLastError();
+}
+
+cudaError_t transpose_2d(
+    const float* input,
+    float* output,
+    const std::int64_t rows,
+    const std::int64_t cols,
+    cudaStream_t stream) {
+    if (input == nullptr || output == nullptr || rows <= 0 || cols <= 0) {
+        return cudaErrorInvalidValue;
+    }
+    const std::int64_t total = rows * cols;
+    transpose_2d_kernel<<<detail::launch_blocks_1d(total), detail::kDefaultBlockSize, 0, stream>>>(
+        input, output, rows, cols, total);
     return cudaGetLastError();
 }
 

@@ -1,5 +1,7 @@
 add_library(wgkernel_cpu_norm STATIC
     batchnorm.cc
+    groupnorm.cc
+    layernorm.cc
     rmsnorm.cc
 )
 

@@ -21,6 +21,8 @@ OP_CASES = {
     "add": {"wgkernel": "add", "torch": torch.add, "atol": 1e-6, "rtol": 1e-6},
     "sub": {"wgkernel": "sub", "torch": torch.sub, "atol": 1e-6, "rtol": 1e-6},
     "mul": {"wgkernel": "mul", "torch": torch.mul, "atol": 1e-6, "rtol": 1e-6},
+    "div": {"wgkernel": "div", "torch": torch.div, "atol": 1e-5, "rtol": 1e-5},
+    "bias_add": {"wgkernel": "bias_add", "atol": 1e-6, "rtol": 1e-6},
 }
 
 QUICK_CASES = [
@@ -38,10 +40,21 @@ LARGE_CASES = [
 ]
 
 
-def make_inputs(shape: tuple[int, ...], seed: int, device_name: str) -> tuple[torch.Tensor, torch.Tensor]:
+def make_inputs(op_name: str, shape: tuple[int, ...], seed: int, device_name: str) -> tuple[torch.Tensor, torch.Tensor]:
     device = torch_device(device_name)
     generator = torch.Generator(device=device).manual_seed(seed)
     lhs = torch.empty(shape, device=device, dtype=torch.float32).uniform_(-6.0, 6.0, generator=generator)
+    if op_name == "bias_add":
+        rhs = torch.empty(shape[-1], device=device, dtype=torch.float32).uniform_(-2.0, 2.0, generator=generator)
+        return lhs, rhs
+    if op_name == "div":
+        mag = torch.empty(shape, device=device, dtype=torch.float32).uniform_(0.5, 4.0, generator=generator)
+        sign = torch.where(
+            torch.rand(shape, device=device, generator=generator) < 0.5,
+            torch.ones(shape, device=device, dtype=torch.float32),
+            -torch.ones(shape, device=device, dtype=torch.float32),
+        )
+        return lhs, mag * sign
     rhs = torch.empty(shape, device=device, dtype=torch.float32).uniform_(-6.0, 6.0, generator=generator)
     return lhs, rhs
 
@@ -51,19 +64,18 @@ def test_one_elementwise(
 ) -> None:
     print(f"   op {op_name:<8} shape={shape} seed={seed}")
     op_case = OP_CASES[op_name]
-    lhs, rhs = make_inputs(shape, seed, device_name)
+    lhs, rhs = make_inputs(op_name, shape, seed, device_name)
 
     wgkernel_func = getattr(wgk, op_case["wgkernel"])
-    actual = wgkernel_func(lhs, rhs)
-    expected = op_case["torch"](lhs, rhs)
-    assert_allclose(op_name, actual, expected, atol=op_case["atol"], rtol=op_case["rtol"])
+    if op_name == "bias_add":
+        torch_fn = lambda: lhs + rhs
+    else:
+        torch_fn = lambda: op_case["torch"](lhs, rhs)
 
-    maybe_print_benchmark(
-        profile,
-        lambda: op_case["torch"](lhs, rhs),
-        lambda: wgkernel_func(lhs, rhs),
-        device_name,
-    )
+    actual = wgkernel_func(lhs, rhs)
+    expected = torch_fn()
+    assert_allclose(op_name, actual, expected, atol=op_case["atol"], rtol=op_case["rtol"])
+    maybe_print_benchmark(profile, torch_fn, lambda: wgkernel_func(lhs, rhs), device_name)
 
 
 if __name__ == "__main__":

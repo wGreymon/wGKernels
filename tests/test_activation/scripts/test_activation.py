@@ -36,6 +36,18 @@ OP_CASES = {
         "atol": 1e-5,
         "rtol": 1e-5,
     },
+    "relu": {
+        "wgkernel": "relu",
+        "torch": torch.relu,
+        "atol": 0.0,
+        "rtol": 0.0,
+    },
+    "gelu": {
+        "wgkernel": "gelu",
+        "torch": lambda x: torch.nn.functional.gelu(x, approximate="none"),
+        "atol": 1e-5,
+        "rtol": 1e-5,
+    },
 }
 
 QUICK_CASES = [

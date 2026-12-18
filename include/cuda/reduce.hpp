@@ -44,4 +44,18 @@ cudaError_t softmax(
     std::size_t workspace_bytes,
     cudaStream_t stream = nullptr);
 
+cudaError_t row_softmax(
+    const float* input,
+    float* output,
+    std::int64_t outer_size,
+    std::int64_t inner_size,
+    cudaStream_t stream = nullptr);
+
+cudaError_t logsumexp(
+    const float* input,
+    float* output,
+    std::int64_t outer_size,
+    std::int64_t inner_size,
+    cudaStream_t stream = nullptr);
+
 }  // namespace wgkernel::cuda

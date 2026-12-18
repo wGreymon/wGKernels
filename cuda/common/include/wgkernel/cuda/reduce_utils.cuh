@@ -62,12 +62,51 @@ __device__ T block_reduce(T value, T* shared_data, const Reducer reducer) {
     return shared_data[0];
 }
 
+struct SumReducer {
+    __device__ float operator()(const float lhs, const float rhs) const {
+        return lhs + rhs;
+    }
+};
+
+struct MaxReducer {
+    __device__ float operator()(const float lhs, const float rhs) const {
+        return lhs > rhs ? lhs : rhs;
+    }
+};
+
 template <typename T, typename Reducer>
 __device__ T warp_reduce(T value, const Reducer reducer) {
     for (int offset = kWarpSize / 2; offset > 0; offset >>= 1) {
         value = reducer(value, __shfl_down_sync(kWarpFullMask, value, offset));
     }
     return value;
+}
+
+template <typename T, typename Reducer>
+__device__ T block_reduce_warp(T value, T* warp_scratch, const T identity, const Reducer reducer) {
+    const int thread_id = threadIdx.x;
+    const int lane_id = thread_id & (kWarpSize - 1);
+    const int warp_id = thread_id / kWarpSize;
+    const int num_warps = blockDim.x / kWarpSize;
+
+    value = warp_reduce(value, reducer);
+    if (lane_id == 0) {
+        warp_scratch[warp_id] = value;
+    }
+    __syncthreads();
+
+    if (warp_id == 0) {
+        T block_val = lane_id < num_warps ? warp_scratch[lane_id] : identity;
+        block_val = warp_reduce(block_val, reducer);
+        if (lane_id == 0) {
+            warp_scratch[0] = block_val;
+        }
+    }
+    __syncthreads();
+
+    const T result = warp_scratch[0];
+    __syncthreads();
+    return result;
 }
 
 }  // namespace wgkernel::cuda::reduce_detail

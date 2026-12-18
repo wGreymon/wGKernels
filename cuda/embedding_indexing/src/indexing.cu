@@ -121,6 +121,22 @@ __global__ void sort_1d_kernel(
     }
 }
 
+__global__ void scatter_1d_kernel(
+    const std::int64_t* indices,
+    const float* src,
+    float* output,
+    const std::int64_t dst_numel,
+    const std::int64_t src_numel) {
+    const std::int64_t index = detail::global_thread_id_1d();
+    if (index >= src_numel) {
+        return;
+    }
+    const std::int64_t dst_idx = indices[index];
+    if (dst_idx >= 0 && dst_idx < dst_numel) {
+        output[dst_idx] = src[index];
+    }
+}
+
 }  // namespace
 
 cudaError_t embedding(
@@ -197,6 +213,28 @@ cudaError_t sort_1d(
         return cudaErrorInvalidValue;
     }
     sort_1d_kernel<<<1, 1, 0, stream>>>(input, values, indices, numel, descending);
+    return cudaGetLastError();
+}
+
+cudaError_t scatter_1d(
+    const float* dst,
+    const std::int64_t dst_numel,
+    const std::int64_t* indices,
+    const float* src,
+    float* output,
+    const std::int64_t src_numel,
+    cudaStream_t stream) {
+    if (dst == nullptr || indices == nullptr || src == nullptr || output == nullptr || dst_numel <= 0 ||
+        src_numel <= 0) {
+        return cudaErrorInvalidValue;
+    }
+    const cudaError_t status = cudaMemcpyAsync(
+        output, dst, static_cast<std::size_t>(dst_numel) * sizeof(float), cudaMemcpyDeviceToDevice, stream);
+    if (status != cudaSuccess) {
+        return status;
+    }
+    scatter_1d_kernel<<<detail::launch_blocks_1d(src_numel), detail::kDefaultBlockSize, 0, stream>>>(
+        indices, src, output, dst_numel, src_numel);
     return cudaGetLastError();
 }
 

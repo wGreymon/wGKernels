@@ -26,6 +26,10 @@ find_package(pybind11 CONFIG REQUIRED)
 if(WGKERNEL_ENABLE_CPU)
     pybind11_add_module(wgkernel_cpu
         bindings/cpu_module.cpp
+        bindings/cpu/basic_ops.cpp
+        bindings/cpu/matrix_ops.cpp
+        bindings/cpu/llm_ops.cpp
+        bindings/cpu/cv_ext_ops.cpp
     )
 
     target_link_libraries(wgkernel_cpu PRIVATE
@@ -67,6 +71,10 @@ if(WGKERNEL_ENABLE_CUDA)
 
     pybind11_add_module(wgkernel_cuda
         bindings/cuda_module.cpp
+        bindings/cuda/basic_ops.cpp
+        bindings/cuda/matrix_ops.cpp
+        bindings/cuda/llm_ops.cpp
+        bindings/cuda/cv_ext_ops.cpp
     )
 
     target_link_libraries(wgkernel_cuda PRIVATE

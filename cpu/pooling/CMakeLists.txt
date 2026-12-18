@@ -1,4 +1,5 @@
 add_library(wgkernel_cpu_pooling STATIC
+    avgpooling.cc
     maxpooling.cc
 )
 

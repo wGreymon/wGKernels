@@ -48,4 +48,13 @@ cudaError_t sort_1d(
     bool descending,
     cudaStream_t stream = nullptr);
 
+cudaError_t scatter_1d(
+    const float* dst,
+    std::int64_t dst_numel,
+    const std::int64_t* indices,
+    const float* src,
+    float* output,
+    std::int64_t src_numel,
+    cudaStream_t stream = nullptr);
+
 }  // namespace wgkernel::cuda

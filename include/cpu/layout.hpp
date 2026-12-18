@@ -32,4 +32,10 @@ void permute_nhwc_to_nchw(
 
 void copy_1d(const float* input, float* output, std::int64_t numel);
 
+void transpose_2d(
+    const float* input,
+    float* output,
+    std::int64_t rows,
+    std::int64_t cols);
+
 }  // namespace wgkernel::cpu

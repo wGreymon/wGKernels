@@ -37,4 +37,11 @@ cudaError_t permute_nhwc_to_nchw(
 
 cudaError_t copy_1d(const float* input, float* output, std::int64_t numel, cudaStream_t stream = nullptr);
 
+cudaError_t transpose_2d(
+    const float* input,
+    float* output,
+    std::int64_t rows,
+    std::int64_t cols,
+    cudaStream_t stream = nullptr);
+
 }  // namespace wgkernel::cuda

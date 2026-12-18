@@ -1,4 +1,5 @@
 add_library(wgkernel_cuda_pooling STATIC
+    src/avgpool.cu
     src/maxpool.cu
 )
 

@@ -1,6 +1,8 @@
 add_library(wgkernel_cpu_reduce STATIC
     argmax.cc
+    logsumexp.cc
     max.cc
+    row_softmax.cc
     softmax.cc
     sum.cc
 )

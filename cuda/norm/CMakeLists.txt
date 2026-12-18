@@ -1,5 +1,7 @@
 add_library(wgkernel_cuda_norm STATIC
     src/batchnorm.cu
+    src/groupnorm.cu
+    src/layernorm.cu
     src/rmsnorm.cu
 )
 

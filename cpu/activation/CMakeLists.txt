@@ -1,5 +1,7 @@
 add_library(wgkernel_cpu_activation STATIC
     exp.cc
+    gelu.cc
+    relu.cc
     sigmoid.cc
     silu.cc
 )

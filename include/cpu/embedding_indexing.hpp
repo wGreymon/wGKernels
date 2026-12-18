@@ -41,4 +41,12 @@ void sort_1d(
     std::int64_t numel,
     bool descending);
 
+void scatter_1d(
+    const float* dst,
+    std::int64_t dst_numel,
+    const std::int64_t* indices,
+    const float* src,
+    float* output,
+    std::int64_t src_numel);
+
 }  // namespace wgkernel::cpu

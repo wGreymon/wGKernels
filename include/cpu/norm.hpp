@@ -22,4 +22,25 @@ void rmsnorm(
     std::int64_t hidden_size,
     float eps);
 
+void layernorm(
+    const float* input,
+    const float* weight,
+    const float* bias,
+    float* output,
+    std::int64_t outer_size,
+    std::int64_t hidden_size,
+    float eps);
+
+void groupnorm(
+    const float* input,
+    const float* weight,
+    const float* bias,
+    float* output,
+    int n,
+    int c,
+    int h,
+    int w,
+    int num_groups,
+    float eps);
+
 }  // namespace wgkernel::cpu
